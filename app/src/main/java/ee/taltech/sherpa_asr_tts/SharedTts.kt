@@ -22,6 +22,7 @@ class SharedTts(
     }
 
     private var stopped: Boolean = false
+    private var ttsCompletionCallback: (() -> Unit)? = null
 
     private lateinit var tts: OfflineTts
     private lateinit var track: AudioTrack
@@ -133,6 +134,10 @@ class SharedTts(
                 "audio.samples.size: ${audio.samples.size} audio.sampleRate: ${audio.sampleRate}"
             )
 
+            // TTS generation and playback is complete
+            Log.i(TAG, "TTS generation completed, triggering completion callback")
+            ttsCompletionCallback?.invoke()
+
             /*
             val filename = context.applicationContext.filesDir.absolutePath + "/generated.wav"
             val ok = audio.samples.isNotEmpty() && audio.save(filename)
@@ -143,6 +148,14 @@ class SharedTts(
             */
 
         }.start()
+    }
+
+    fun setTtsCompletionCallback(callback: () -> Unit) {
+        ttsCompletionCallback = callback
+    }
+
+    fun clearTtsCompletionCallback() {
+        ttsCompletionCallback = null
     }
 
 }

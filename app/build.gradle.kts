@@ -1,4 +1,5 @@
 import com.github.benmanes.gradle.versions.updates.DependencyUpdatesTask
+import java.util.Properties
 
 plugins {
     alias(libs.plugins.android.application)
@@ -6,6 +7,8 @@ plugins {
     alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.benmanes.versions)
 }
+
+val localProperties = Properties()
 
 fun isNonStable(version: String): Boolean {
     val stableKeyword = listOf("RELEASE", "FINAL", "GA").any { version.uppercase().contains(it) }
@@ -31,6 +34,10 @@ android {
         versionName = "1.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+
+        buildConfigField("String", "LLM_API_KEY", "\"${localProperties.getProperty("LLM_API_KEY", "sk-1SdKfIQ1eCbfMES8DiXFRA")}\"")
+        buildConfigField("String", "LLM_BASE_URL", "\"${localProperties.getProperty("LLM_BASE_URL", "https://litellm.ai.akaver.com/")}\"")
+        buildConfigField("String", "LLM_MODEL", "\"${localProperties.getProperty("LLM_MODEL", "azure_ai/gpt-5.2")}\"")
     }
 
     buildTypes {
@@ -67,6 +74,21 @@ dependencies {
 
     // Permissions handling made easy
     implementation(libs.accompanist.permissions)
+
+    // OkHttp for network calls
+    implementation(libs.okhttp)
+
+    // Gson for JSON serialization
+    implementation(libs.gson)
+
+    // Jsoup for HTML parsing
+    implementation(libs.jsoup)
+
+    // ViewModel Compose
+    implementation(libs.androidx.lifecycle.viewmodel.compose)
+
+    // Navigation Compose
+    implementation(libs.androidx.navigation.compose)
 
 
     testImplementation(libs.junit)

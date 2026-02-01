@@ -37,6 +37,7 @@ class SharedAsr(
     // but we are targeting API level >= 21
     private val audioFormat = AudioFormat.ENCODING_PCM_16BIT
     private lateinit var recognizer: OnlineRecognizer
+    private var isPaused: Boolean = false
 
     init {
         initModel()
@@ -61,6 +62,16 @@ class SharedAsr(
 
         // what coroutine scope to use here?
         while (true) {
+            if (isPaused) {
+                // Skip processing when paused to prevent feedback loops
+                try {
+                    Thread.sleep(50) // Sleep briefly to avoid busy waiting
+                } catch (e: InterruptedException) {
+                    // Continue loop
+                }
+                continue
+            }
+
             val ret = audioRecord?.read(buffer, 0, buffer.size)
             if (ret != null && ret > 0) {
                 val samples = FloatArray(ret) { buffer[it] / 32768.0f }
@@ -116,6 +127,21 @@ class SharedAsr(
 
     fun textFlow(): Flow<String> {
         return _textUpdates
+    }
+
+    fun pauseAsr() {
+        isPaused = true
+        Log.i(TAG, "ASR paused")
+    }
+
+    fun resumeAsr() {
+        Thread.sleep(200)
+        isPaused = false
+        Log.i(TAG, "ASR resumed")
+    }
+
+    fun isAsrPaused(): Boolean {
+        return isPaused
     }
 
     private fun initModel() {

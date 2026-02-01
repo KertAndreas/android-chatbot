@@ -25,6 +25,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextField
@@ -70,7 +72,9 @@ class MainActivity : ComponentActivity() {
                         SharedAsr(
                             applicationContext,
                             GlobalScope
-                        )
+                        ),
+                        applicationContext,
+                        GlobalScope
                     ) as T
                 }
             }
@@ -90,6 +94,8 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+        // Start listening for final sentences when activity is created
+        vm.startListeningForFinalSentences()
     }
 
 }
@@ -182,7 +188,51 @@ fun MainView(vm: MainViewModel, modifier: Modifier = Modifier) {
         }
 
         Text("Final sentence")
-        Text(text = finalText.value)
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text(text = finalText.value, modifier = Modifier.weight(1f))
+            Button(
+                onClick = { vm.playFinalSentence(finalText.value) },
+                modifier = Modifier.padding(start = Dp(8f))
+            ) {
+                Text("Play")
+            }
+        }
+
+        // Auto-play toggle
+        var autoPlayChecked by remember { mutableStateOf(vm.getAutoPlayTts()) }
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.padding(vertical = Dp(8f))
+        ) {
+            Checkbox(
+                checked = autoPlayChecked,
+                onCheckedChange = {
+                    autoPlayChecked = it
+                    vm.setAutoPlayTts(it)
+                }
+            )
+            Text("Auto-play TTS when sentence is complete", modifier = Modifier.padding(start = Dp(8f)))
+        }
+
+        // ASR mute during TTS toggle
+        var muteAsrChecked by remember { mutableStateOf(vm.getMuteAsrDuringTts()) }
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.padding(vertical = Dp(8f))
+        ) {
+            Checkbox(
+                checked = muteAsrChecked,
+                onCheckedChange = {
+                    muteAsrChecked = it
+                    vm.setMuteAsrDuringTts(it)
+                }
+            )
+            Text("Mute ASR during TTS playback (prevents feedback loops)", modifier = Modifier.padding(start = Dp(8f)))
+        }
 
         // A scrollable, static text area
         val scrollState = rememberScrollState()
@@ -202,6 +252,8 @@ fun MainView(vm: MainViewModel, modifier: Modifier = Modifier) {
             Text(text = fullLog) // You can bind this to any state you want to display
         }
 
+        // LLM Response Section
+        LlmResponseView(vm = vm, finalText = finalText.value)
 
         ttsView(modifier = modifier)
 
@@ -248,8 +300,61 @@ fun ttsView(modifier: Modifier = Modifier) {
             ttsText = ""
         }, modifier = Modifier.padding(top = Dp(8f))) {
             Text("Clear")
+        
+            }
+        
         }
-
     }
-
-}
+    
+    @Composable
+    fun LlmResponseView(vm: MainViewModel, finalText: String, modifier: Modifier = Modifier) {
+        val llmResponse by vm.llmResponse.collectAsState()
+        val isLlmProcessing by vm.isLlmProcessing.collectAsState()
+        var autoProcessLlm by remember { mutableStateOf(vm.getAutoProcessLlm()) }
+        
+        Column(
+            modifier = modifier
+                .fillMaxWidth()
+                .padding(top = Dp(16f))
+        ) {
+            Text("LLM Response", modifier = Modifier.padding(bottom = Dp(8f)))
+            
+            // LLM response display
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(Dp(100f))
+                    .padding(bottom = Dp(8f))
+            ) {
+                if (isLlmProcessing) {
+                    CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
+                } else {
+                    Text(llmResponse)
+                }
+            }
+            
+            // Auto-process LLM toggle
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.padding(vertical = Dp(8f))
+            ) {
+                Checkbox(
+                    checked = autoProcessLlm,
+                    onCheckedChange = {
+                        autoProcessLlm = it
+                        vm.setAutoProcessLlm(it)
+                    }
+                )
+                Text("Auto-process with LLM when sentence is complete", modifier = Modifier.padding(start = Dp(8f)))
+            }
+            
+            // Manual LLM process button
+            Button(
+                onClick = { vm.processFinalSentenceWithLlm(finalText) },
+                enabled = !isLlmProcessing && finalText.isNotBlank(),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text("Process with LLM")
+            }
+        }
+    }
