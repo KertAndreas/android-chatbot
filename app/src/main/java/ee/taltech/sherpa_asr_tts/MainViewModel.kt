@@ -25,10 +25,15 @@ class MainViewModel(
     private var autoPlayTts: Boolean = false
     private var muteAsrDuringTts: Boolean = true
     private var autoProcessLlm: Boolean = true // New: auto-process LLM
+    private var manualMuteAsr: Boolean = false // New: manual ASR mute
     private val llmService = LLMService()
     
     // Conversation history for chatbot memory
     private val conversationHistory = mutableListOf<ChatMessage>()
+    
+    // StateFlow for conversation history
+    private val _conversationHistoryFlow = MutableStateFlow<List<ChatMessage>>(emptyList())
+    val conversationHistoryFlow: StateFlow<List<ChatMessage>> = _conversationHistoryFlow.asStateFlow()
     
     // Maximum number of messages to keep in history (to prevent token overflow)
     private val maxHistorySize = 20
@@ -52,6 +57,8 @@ class MainViewModel(
     init {
         // Initialize TTS
         sharedTts = SharedTts(context, externalScope)
+        // Initialize conversation history StateFlow
+        _conversationHistoryFlow.value = conversationHistory.toList()
     }
 
     fun getAsrText(): Flow<String> {
@@ -83,6 +90,21 @@ class MainViewModel(
     fun getAutoProcessLlm(): Boolean {
         return autoProcessLlm
     }
+    
+    // New: Set manual ASR mute
+    fun setManualMuteAsr(enabled: Boolean) {
+        manualMuteAsr = enabled
+        if (enabled) {
+            asr.manualMuteAsr()
+        } else {
+            asr.manualUnmuteAsr()
+        }
+    }
+    
+    // New: Get manual ASR mute setting
+    fun getManualMuteAsr(): Boolean {
+        return manualMuteAsr
+    }
 
     fun playFinalSentence(text: String) {
         if (muteAsrDuringTts) {
@@ -110,9 +132,11 @@ class MainViewModel(
             try {
                 // Add user message to conversation history
                 conversationHistory.add(ChatMessage.user(text))
+                _conversationHistoryFlow.value = conversationHistory.toList()
                 
                 // Trim history if it exceeds max size (keep recent messages)
                 trimConversationHistory()
+                _conversationHistoryFlow.value = conversationHistory.toList()
                 
                 // Send message to LLM with conversation history and tool status callback
                 val result = llmService.sendMessageWithTools(
@@ -139,6 +163,7 @@ class MainViewModel(
                         // but we need to add the final assistant response to our maintained history
                         if (response.isNotBlank()) {
                             conversationHistory.add(ChatMessage.assistant(response))
+                            _conversationHistoryFlow.value = conversationHistory.toList()
                         }
                         
                         // Speak the LLM response
@@ -154,6 +179,7 @@ class MainViewModel(
                         if (conversationHistory.isNotEmpty() &&
                             conversationHistory.last().role == "user") {
                             conversationHistory.removeAt(conversationHistory.size - 1)
+                            _conversationHistoryFlow.value = conversationHistory.toList()
                         }
                     }
                 )
@@ -165,6 +191,7 @@ class MainViewModel(
                 if (conversationHistory.isNotEmpty() &&
                     conversationHistory.last().role == "user") {
                     conversationHistory.removeAt(conversationHistory.size - 1)
+                    _conversationHistoryFlow.value = conversationHistory.toList()
                 }
             } finally {
                 _isLlmProcessing.value = false
@@ -182,6 +209,7 @@ class MainViewModel(
         while (conversationHistory.size > maxHistorySize) {
             conversationHistory.removeAt(0)
         }
+        _conversationHistoryFlow.value = conversationHistory.toList()
     }
     
     /**
@@ -189,6 +217,7 @@ class MainViewModel(
      */
     fun clearConversationHistory() {
         conversationHistory.clear()
+        _conversationHistoryFlow.value = emptyList()
         _llmResponse.value = ""
         _toolExecutionStatus.value = ""
         _currentToolName.value = null
@@ -199,6 +228,13 @@ class MainViewModel(
      */
     fun getConversationHistorySize(): Int {
         return conversationHistory.size
+    }
+    
+    /**
+     * Get the current conversation history
+     */
+    fun getConversationHistory(): List<ChatMessage> {
+        return conversationHistory.toList()
     }
     
     // New: Process final sentence with LLM (called automatically or manually)
