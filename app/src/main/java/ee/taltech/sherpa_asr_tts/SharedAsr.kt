@@ -38,6 +38,7 @@ class SharedAsr(
     private val audioFormat = AudioFormat.ENCODING_PCM_16BIT
     private lateinit var recognizer: OnlineRecognizer
     private var isPaused: Boolean = false
+    private var isManuallyMuted: Boolean = false
 
     init {
         initModel()
@@ -73,6 +74,7 @@ class SharedAsr(
             }
 
             val ret = audioRecord?.read(buffer, 0, buffer.size)
+            // Check if recording is active and we have data
             if (ret != null && ret > 0) {
                 val samples = FloatArray(ret) { buffer[it] / 32768.0f }
                 stream.acceptWaveform(samples, sampleRate = sampleRateInHz)
@@ -130,18 +132,46 @@ class SharedAsr(
     }
 
     fun pauseAsr() {
-        isPaused = true
-        Log.i(TAG, "ASR paused")
+        // Only pause if not manually muted
+        if (!isManuallyMuted) {
+            isPaused = true
+            Log.i(TAG, "ASR paused")
+        }
     }
 
     fun resumeAsr() {
-        Thread.sleep(200)
-        isPaused = false
-        Log.i(TAG, "ASR resumed")
+        // Only resume if not manually muted
+        if (!isManuallyMuted) {
+            Thread.sleep(200)
+            isPaused = false
+            Log.i(TAG, "ASR resumed")
+        }
     }
 
     fun isAsrPaused(): Boolean {
         return isPaused
+    }
+    
+    fun manualMuteAsr() {
+        isManuallyMuted = true
+        isPaused = true
+        // Stop audio recording to save battery and prevent audio capture
+        audioRecord?.stop()
+        Log.i(TAG, "ASR manually muted")
+    }
+    
+    fun manualUnmuteAsr() {
+        isManuallyMuted = false
+        // Restart audio recording
+        audioRecord?.startRecording()
+        // Add a small delay before unpausing to ensure recording is ready
+        Thread.sleep(100)
+        isPaused = false
+        Log.i(TAG, "ASR manually unmuted")
+    }
+    
+    fun isAsrManuallyMuted(): Boolean {
+        return isManuallyMuted
     }
 
     private fun initModel() {
