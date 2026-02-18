@@ -14,9 +14,19 @@ import com.k2fsa.sherpa.onnx.OnlineRecognizerConfig
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.shareIn
+
+enum class AsrListeningState {
+    WAITING_FOR_WAKE_WORD,
+    ACTIVELY_LISTENING,
+    FOLLOW_UP_WINDOW,  // 5 second window after response where user can speak without wake word
+    PAUSED
+}
 
 @SuppressLint("MissingPermission")
 class SharedAsr(
@@ -25,6 +35,8 @@ class SharedAsr(
 ) {
     companion object {
         val TAG = this::class.java.declaringClass!!.simpleName
+        // Wake word variations (lowercase for comparison)
+        val WAKE_WORDS = listOf("hei robot", "hey robot", "ei robot", "hei roboti")
     }
 
     private val sampleRateInHz = 16000
@@ -39,6 +51,16 @@ class SharedAsr(
     private lateinit var recognizer: OnlineRecognizer
     private var isPaused: Boolean = false
     private var isManuallyMuted: Boolean = false
+    private var isTtsPaused: Boolean = false  // Separate flag for TTS pause (doesn't affect UI state)
+    
+    // Wake word detection
+    private var wakeWordEnabled: Boolean = true
+    private val _listeningState = MutableStateFlow(AsrListeningState.WAITING_FOR_WAKE_WORD)
+    val listeningState: StateFlow<AsrListeningState> = _listeningState.asStateFlow()
+    
+    // Follow-up window timing
+    private var followUpWindowStartTime: Long = 0
+    private val followUpWindowDurationMs: Long = 5000 // 5 seconds
 
     init {
         initModel()
@@ -65,6 +87,11 @@ class SharedAsr(
         while (true) {
             if (isPaused) {
                 // Skip processing when paused to prevent feedback loops
+                // Only show PAUSED state if manually muted, not during TTS playback
+                if (isManuallyMuted) {
+                    _listeningState.value = AsrListeningState.PAUSED
+                }
+                // During TTS pause, keep the current state (WAITING_FOR_WAKE_WORD)
                 try {
                     Thread.sleep(50) // Sleep briefly to avoid busy waiting
                 } catch (e: InterruptedException) {
@@ -96,20 +123,71 @@ class SharedAsr(
                     text = recognizer.getResult(stream).text.trim()
                 }
 
-                if (text.isNotBlank() && text != prevText) {
-                    Log.e(TAG, "text: $text")
-                    prevText = text
-                    trySend(text)
+                // Check for wake word if in wake word mode
+                if (wakeWordEnabled && _listeningState.value == AsrListeningState.WAITING_FOR_WAKE_WORD) {
+                    if (text.isNotBlank() && containsWakeWord(text)) {
+                        Log.i(TAG, "Wake word detected: $text")
+                        _listeningState.value = AsrListeningState.ACTIVELY_LISTENING
+                        trySend("wake_word_detected")
+                        // Reset the stream to start fresh for actual command
+                        recognizer.reset(stream)
+                        prevText = ""
+                        continue
+                    }
+                    // In wake word mode, reset on endpoint to clear buffer
+                    if (isEndpoint) {
+                        recognizer.reset(stream)
+                        prevText = ""
+                    }
+                    continue
+                }
+                
+                // Follow-up window mode - user can speak without wake word for 5 seconds
+                if (_listeningState.value == AsrListeningState.FOLLOW_UP_WINDOW) {
+                    // Check if follow-up window has expired
+                    val elapsedTime = System.currentTimeMillis() - followUpWindowStartTime
+                    if (elapsedTime > followUpWindowDurationMs) {
+                        Log.i(TAG, "Follow-up window expired, returning to wake word mode")
+                        _listeningState.value = AsrListeningState.WAITING_FOR_WAKE_WORD
+                        recognizer.reset(stream)
+                        prevText = ""
+                        continue
+                    }
+                    
+                    // User started speaking within the window
+                    if (text.isNotBlank() && text != prevText) {
+                        Log.e(TAG, "text (follow-up): $text")
+                        // Switch to active listening once speech detected
+                        _listeningState.value = AsrListeningState.ACTIVELY_LISTENING
+                        prevText = text
+                        trySend(text)
+                    }
+                    
+                    // Reset on endpoint during follow-up window if no speech
+                    if (isEndpoint && prevText.isBlank()) {
+                        recognizer.reset(stream)
+                    }
+                    continue
                 }
 
-                // end of speech detected, send the final sentence
-                if (isEndpoint) {
-                    recognizer.reset(stream)
-                    if (prevText.isNotBlank()) {
-                        Log.e(TAG, "final: $text")
-                        trySend("final: $text")
+                // Active listening mode - process speech normally
+                if (_listeningState.value == AsrListeningState.ACTIVELY_LISTENING) {
+                    if (text.isNotBlank() && text != prevText) {
+                        Log.e(TAG, "text: $text")
+                        prevText = text
+                        trySend(text)
                     }
-                    prevText = ""
+
+                    // end of speech detected, send the final sentence
+                    if (isEndpoint) {
+                        recognizer.reset(stream)
+                        if (prevText.isNotBlank()) {
+                            Log.e(TAG, "final: $text")
+                            trySend("final: $text")
+                            // After sending final, the ViewModel will start follow-up window after TTS
+                        }
+                        prevText = ""
+                    }
                 }
             }
         }
@@ -132,10 +210,11 @@ class SharedAsr(
     }
 
     fun pauseAsr() {
-        // Only pause if not manually muted
+        // Only pause if not manually muted - this is for TTS playback pause
         if (!isManuallyMuted) {
+            isTtsPaused = true
             isPaused = true
-            Log.i(TAG, "ASR paused")
+            Log.i(TAG, "ASR paused for TTS")
         }
     }
 
@@ -143,9 +222,22 @@ class SharedAsr(
         // Only resume if not manually muted
         if (!isManuallyMuted) {
             Thread.sleep(200)
+            isTtsPaused = false
             isPaused = false
-            Log.i(TAG, "ASR resumed")
+            // After TTS finishes, start follow-up window
+            if (wakeWordEnabled) {
+                startFollowUpWindow()
+            } else {
+                _listeningState.value = AsrListeningState.ACTIVELY_LISTENING
+            }
+            Log.i(TAG, "ASR resumed after TTS, starting follow-up window")
         }
+    }
+    
+    fun startFollowUpWindow() {
+        followUpWindowStartTime = System.currentTimeMillis()
+        _listeningState.value = AsrListeningState.FOLLOW_UP_WINDOW
+        Log.i(TAG, "Follow-up window started (5 seconds)")
     }
 
     fun isAsrPaused(): Boolean {
@@ -155,6 +247,7 @@ class SharedAsr(
     fun manualMuteAsr() {
         isManuallyMuted = true
         isPaused = true
+        _listeningState.value = AsrListeningState.PAUSED
         // Stop audio recording to save battery and prevent audio capture
         audioRecord?.stop()
         Log.i(TAG, "ASR manually muted")
@@ -167,11 +260,42 @@ class SharedAsr(
         // Add a small delay before unpausing to ensure recording is ready
         Thread.sleep(100)
         isPaused = false
+        // Restore the appropriate state
+        if (wakeWordEnabled) {
+            _listeningState.value = AsrListeningState.WAITING_FOR_WAKE_WORD
+        } else {
+            _listeningState.value = AsrListeningState.ACTIVELY_LISTENING
+        }
         Log.i(TAG, "ASR manually unmuted")
     }
     
     fun isAsrManuallyMuted(): Boolean {
         return isManuallyMuted
+    }
+    
+    fun setWakeWordEnabled(enabled: Boolean) {
+        wakeWordEnabled = enabled
+        if (enabled) {
+            _listeningState.value = AsrListeningState.WAITING_FOR_WAKE_WORD
+        } else {
+            _listeningState.value = AsrListeningState.ACTIVELY_LISTENING
+        }
+        Log.i(TAG, "Wake word mode: $enabled")
+    }
+    
+    fun isWakeWordEnabled(): Boolean {
+        return wakeWordEnabled
+    }
+    
+    fun getListeningState(): AsrListeningState {
+        return _listeningState.value
+    }
+    
+    private fun containsWakeWord(text: String): Boolean {
+        val lowerText = text.lowercase()
+        return WAKE_WORDS.any { wakeWord ->
+            lowerText.contains(wakeWord)
+        }
     }
 
     private fun initModel() {
