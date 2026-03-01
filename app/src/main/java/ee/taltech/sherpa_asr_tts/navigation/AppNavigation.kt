@@ -19,6 +19,7 @@ object Routes {
     const val REGISTER = "register"
     const val CHAT = "chat"
     const val HISTORY = "history"
+    const val MEMORY = "memory"
 }
 
 /**
@@ -27,8 +28,9 @@ object Routes {
 @Composable
 fun AppNavigation(
     authViewModel: AuthViewModel,
-    chatContent: @Composable (onNavigateToHistory: () -> Unit, onLogout: () -> Unit) -> Unit,
+    chatContent: @Composable (onNavigateToHistory: () -> Unit, onNavigateToMemory: () -> Unit, onLogout: () -> Unit) -> Unit,
     historyContent: @Composable (onNavigateToChat: () -> Unit, onSelectSession: (String) -> Unit) -> Unit = { _, _ -> },
+    memoryContent: @Composable (onNavigateBack: () -> Unit) -> Unit = { _ -> },
     navController: NavHostController = rememberNavController()
 ) {
     val isLoggedIn by authViewModel.isLoggedIn.collectAsState()
@@ -71,6 +73,7 @@ fun AppNavigation(
         composable(Routes.CHAT) {
             chatContent(
                 { navController.navigate(Routes.HISTORY) },
+                { navController.navigate(Routes.MEMORY) },
                 {
                     authViewModel.logout()
                     navController.navigate(Routes.LOGIN) {
@@ -87,6 +90,12 @@ fun AppNavigation(
                     // Navigate back to chat with the selected session
                     navController.popBackStack()
                 }
+            )
+        }
+        
+        composable(Routes.MEMORY) {
+            memoryContent(
+                { navController.popBackStack() }
             )
         }
     }

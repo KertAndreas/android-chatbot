@@ -111,6 +111,14 @@ class ChatViewModel(
         return wakeWordEnabled
     }
     
+    /**
+     * Manually activate listening mode (alternative to saying wake word)
+     * Can be triggered by tapping the microphone icon
+     */
+    fun activateListening() {
+        asr.activateListening()
+    }
+    
     // ==================== Session Management ====================
     
     /**

@@ -1,6 +1,7 @@
 package ee.taltech.sherpa_asr_tts.ui.chat
 
 import android.annotation.SuppressLint
+import android.content.Context
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.RepeatMode
@@ -24,29 +25,38 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ExitToApp
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MicOff
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Divider
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -54,8 +64,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -64,6 +76,10 @@ import com.google.accompanist.permissions.rememberMultiplePermissionsState
 import ee.taltech.sherpa_asr_tts.AsrListeningState
 import ee.taltech.sherpa_asr_tts.data.models.ChatMessage
 import ee.taltech.sherpa_asr_tts.data.models.User
+import ee.taltech.sherpa_asr_tts.utils.MemoryInfo
+import ee.taltech.sherpa_asr_tts.utils.MemoryMetrics
+import ee.taltech.sherpa_asr_tts.utils.MemoryStatus
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.map
 
@@ -76,6 +92,7 @@ fun ChatScreen(
     chatViewModel: ChatViewModel,
     currentUser: User?,
     onNavigateToHistory: () -> Unit,
+    onNavigateToMemory: () -> Unit,
     onLogout: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -90,6 +107,7 @@ fun ChatScreen(
             chatViewModel = chatViewModel,
             currentUser = currentUser,
             onNavigateToHistory = onNavigateToHistory,
+            onNavigateToMemory = onNavigateToMemory,
             onLogout = onLogout,
             modifier = modifier
         )
@@ -116,6 +134,7 @@ fun ChatContent(
     chatViewModel: ChatViewModel,
     currentUser: User?,
     onNavigateToHistory: () -> Unit,
+    onNavigateToMemory: () -> Unit,
     onLogout: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -205,10 +224,21 @@ fun ChatContent(
                 horizontalAlignment = Alignment.Start
             ) {
                 // Listening state indicator
-                ListeningStateIndicator(listeningState = listeningState)
+                ListeningStateIndicator(
+                    listeningState = listeningState,
+                    onMicClick = {
+                        // Only activate if waiting for wake word (not already listening or paused)
+                        if (listeningState == AsrListeningState.WAITING_FOR_WAKE_WORD) {
+                            chatViewModel.activateListening()
+                        }
+                    }
+                )
                 
                 // Settings dropdown
-                SettingsDropdown(chatViewModel = chatViewModel)
+                SettingsDropdown(
+                    chatViewModel = chatViewModel,
+                    onNavigateToMemory = onNavigateToMemory
+                )
                 
                 // Chat interface showing conversation history
                 ChatInterface(chatViewModel = chatViewModel, modifier = Modifier.weight(1f))
@@ -221,7 +251,11 @@ fun ChatContent(
 }
 
 @Composable
-fun ListeningStateIndicator(listeningState: AsrListeningState, modifier: Modifier = Modifier) {
+fun ListeningStateIndicator(
+    listeningState: AsrListeningState,
+    modifier: Modifier = Modifier,
+    onMicClick: (() -> Unit)? = null
+) {
     val infiniteTransition = rememberInfiniteTransition(label = "listening")
     val pulseScale by infiniteTransition.animateFloat(
         initialValue = 1f,
@@ -266,18 +300,28 @@ fun ListeningStateIndicator(listeningState: AsrListeningState, modifier: Modifie
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.Center
         ) {
+            // Microphone icon - clickable when waiting for wake word
+            val isClickable = listeningState == AsrListeningState.WAITING_FOR_WAKE_WORD && onMicClick != null
             Box(
                 modifier = Modifier
                     .size(Dp(48f))
                     .scale(if (listeningState == AsrListeningState.ACTIVELY_LISTENING ||
                                listeningState == AsrListeningState.FOLLOW_UP_WINDOW) pulseScale else 1f)
-                    .background(iconColor.copy(alpha = 0.2f), CircleShape),
+                    .clip(CircleShape)
+                    .background(iconColor.copy(alpha = 0.2f), CircleShape)
+                    .then(
+                        if (isClickable) {
+                            Modifier.clickable { onMicClick?.invoke() }
+                        } else {
+                            Modifier
+                        }
+                    ),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
                     imageVector = if (listeningState == AsrListeningState.PAUSED)
                         Icons.Default.MicOff else Icons.Default.Mic,
-                    contentDescription = "Microphone status",
+                    contentDescription = if (isClickable) "Tap to start listening" else "Microphone status",
                     tint = iconColor,
                     modifier = Modifier.size(Dp(28f))
                 )
@@ -288,7 +332,7 @@ fun ListeningStateIndicator(listeningState: AsrListeningState, modifier: Modifie
             Column {
                 Text(
                     text = when (listeningState) {
-                        AsrListeningState.WAITING_FOR_WAKE_WORD -> "Say \"Hei Robot\" to start"
+                        AsrListeningState.WAITING_FOR_WAKE_WORD -> "Say \"Hei Robot\" or tap mic"
                         AsrListeningState.ACTIVELY_LISTENING -> "Listening..."
                         AsrListeningState.FOLLOW_UP_WINDOW -> "Ready for follow-up"
                         AsrListeningState.PAUSED -> "Microphone muted"
@@ -298,7 +342,7 @@ fun ListeningStateIndicator(listeningState: AsrListeningState, modifier: Modifie
                 )
                 Text(
                     text = when (listeningState) {
-                        AsrListeningState.WAITING_FOR_WAKE_WORD -> "Waiting for wake word"
+                        AsrListeningState.WAITING_FOR_WAKE_WORD -> "Tap microphone to start listening"
                         AsrListeningState.ACTIVELY_LISTENING -> "Speak your message now"
                         AsrListeningState.FOLLOW_UP_WINDOW -> "Speak now or wait 5s for wake word mode"
                         AsrListeningState.PAUSED -> "Manually muted - toggle in settings"
@@ -312,13 +356,33 @@ fun ListeningStateIndicator(listeningState: AsrListeningState, modifier: Modifie
 }
 
 @Composable
-fun SettingsDropdown(chatViewModel: ChatViewModel, modifier: Modifier = Modifier) {
+fun SettingsDropdown(
+    chatViewModel: ChatViewModel,
+    modifier: Modifier = Modifier,
+    onNavigateToMemory: (() -> Unit)? = null
+) {
     var expanded by remember { mutableStateOf(false) }
     var autoPlayChecked by remember { mutableStateOf(chatViewModel.getAutoPlayTts()) }
     var muteAsrDuringTtsChecked by remember { mutableStateOf(chatViewModel.getMuteAsrDuringTts()) }
     var autoProcessLlm by remember { mutableStateOf(chatViewModel.getAutoProcessLlm()) }
     var manualMuteAsr by remember { mutableStateOf(chatViewModel.getManualMuteAsr()) }
     var wakeWordEnabled by remember { mutableStateOf(chatViewModel.isWakeWordEnabled()) }
+    
+    // Memory metrics state
+    val context = LocalContext.current
+    val memoryMetrics = remember { MemoryMetrics(context) }
+    var memoryInfo by remember { mutableStateOf<MemoryInfo?>(null) }
+    var showMemoryDetails by remember { mutableStateOf(false) }
+    
+    // Auto-refresh memory metrics when settings expanded
+    LaunchedEffect(expanded, showMemoryDetails) {
+        if (expanded || showMemoryDetails) {
+            while (true) {
+                memoryInfo = memoryMetrics.collectMetrics()
+                delay(2000) // Refresh every 2 seconds
+            }
+        }
+    }
     
     Card(
         modifier = modifier.fillMaxWidth(),
@@ -348,6 +412,23 @@ fun SettingsDropdown(chatViewModel: ChatViewModel, modifier: Modifier = Modifier
                         style = MaterialTheme.typography.titleMedium
                     )
                 }
+                
+                // Memory status indicator in header
+                memoryInfo?.let { info ->
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(end = 8.dp)
+                    ) {
+                        MemoryStatusIndicator(status = info.getStatus())
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = info.getSummary(),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+                
                 Icon(
                     imageVector = if (expanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
                     contentDescription = if (expanded) "Collapse" else "Expand",
@@ -364,6 +445,20 @@ fun SettingsDropdown(chatViewModel: ChatViewModel, modifier: Modifier = Modifier
                         bottom = Dp(12f)
                     )
                 ) {
+                    // Memory Metrics Section
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+                    
+                    MemoryMetricsSection(
+                        memoryInfo = memoryInfo,
+                        showDetails = showMemoryDetails,
+                        onToggleDetails = { showMemoryDetails = !showMemoryDetails },
+                        onRefresh = { memoryInfo = memoryMetrics.collectMetrics() },
+                        onForceGc = { memoryInfo = memoryMetrics.forceGcAndCollect() },
+                        onNavigateToMemory = onNavigateToMemory
+                    )
+                    
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+                    
                     // Auto-play toggle
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -461,6 +556,265 @@ fun SettingsDropdown(chatViewModel: ChatViewModel, modifier: Modifier = Modifier
                 }
             }
         }
+    }
+}
+
+/**
+ * Memory status indicator dot
+ */
+@Composable
+fun MemoryStatusIndicator(status: MemoryStatus, modifier: Modifier = Modifier) {
+    val color = when (status) {
+        MemoryStatus.GOOD -> Color(0xFF4CAF50)      // Green
+        MemoryStatus.MODERATE -> Color(0xFFFFC107)  // Yellow/Amber
+        MemoryStatus.WARNING -> Color(0xFFFF9800)   // Orange
+        MemoryStatus.CRITICAL -> Color(0xFFF44336) // Red
+    }
+    
+    Box(
+        modifier = modifier
+            .size(8.dp)
+            .clip(CircleShape)
+            .background(color)
+    )
+}
+
+/**
+ * Memory metrics section displayed in settings
+ */
+@Composable
+fun MemoryMetricsSection(
+    memoryInfo: MemoryInfo?,
+    showDetails: Boolean,
+    onToggleDetails: () -> Unit,
+    onRefresh: () -> Unit,
+    onForceGc: () -> Unit,
+    onNavigateToMemory: (() -> Unit)? = null,
+    modifier: Modifier = Modifier
+) {
+    Column(modifier = modifier.fillMaxWidth()) {
+        // Section header
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    imageVector = Icons.Default.Memory,
+                    contentDescription = "Memory",
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(20.dp)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = "Memory Metrics",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+            
+            Row {
+                IconButton(onClick = onRefresh, modifier = Modifier.size(32.dp)) {
+                    Icon(
+                        imageVector = Icons.Default.Refresh,
+                        contentDescription = "Refresh",
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+        }
+        
+        Spacer(modifier = Modifier.height(8.dp))
+        
+        if (memoryInfo != null) {
+            // Quick summary
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                colors = CardDefaults.cardColors(
+                    containerColor = when (memoryInfo.getStatus()) {
+                        MemoryStatus.GOOD -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.3f)
+                        MemoryStatus.MODERATE -> MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.3f)
+                        MemoryStatus.WARNING -> Color(0xFFFF9800).copy(alpha = 0.2f)
+                        MemoryStatus.CRITICAL -> MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.3f)
+                    }
+                )
+            ) {
+                Column(modifier = Modifier.padding(12.dp)) {
+                    // App Memory Usage
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "App Memory (PSS)",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                        Text(
+                            text = MemoryMetrics.formatMB(memoryInfo.totalPssMB),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                    
+                    Spacer(modifier = Modifier.height(4.dp))
+                    
+                    // Java Heap Progress
+                    Text(
+                        text = "Java Heap: ${String.format("%.0f", memoryInfo.javaHeapPercentUsed)}%",
+                        style = MaterialTheme.typography.labelSmall
+                    )
+                    LinearProgressIndicator(
+                        progress = { memoryInfo.javaHeapPercentUsed / 100f },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(4.dp)
+                            .clip(RoundedCornerShape(2.dp)),
+                        color = when {
+                            memoryInfo.javaHeapPercentUsed > 80 -> MaterialTheme.colorScheme.error
+                            memoryInfo.javaHeapPercentUsed > 60 -> Color(0xFFFF9800)
+                            else -> MaterialTheme.colorScheme.primary
+                        },
+                    )
+                    
+                    Spacer(modifier = Modifier.height(4.dp))
+                    
+                    // Device Memory Progress
+                    Text(
+                        text = "Device: ${String.format("%.0f", memoryInfo.deviceMemoryPercentUsed)}%",
+                        style = MaterialTheme.typography.labelSmall
+                    )
+                    LinearProgressIndicator(
+                        progress = { memoryInfo.deviceMemoryPercentUsed / 100f },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(4.dp)
+                            .clip(RoundedCornerShape(2.dp)),
+                        color = when {
+                            memoryInfo.deviceMemoryPercentUsed > 85 -> MaterialTheme.colorScheme.error
+                            memoryInfo.deviceMemoryPercentUsed > 70 -> Color(0xFFFF9800)
+                            else -> MaterialTheme.colorScheme.tertiary
+                        },
+                    )
+                    
+                    // Low memory warning
+                    if (memoryInfo.isLowMemory) {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Text(
+                            text = "⚠️ LOW MEMORY WARNING",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
+                }
+            }
+            
+            Spacer(modifier = Modifier.height(8.dp))
+            
+            // Expandable details
+            AnimatedVisibility(visible = showDetails) {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.surface
+                    )
+                ) {
+                    Column(modifier = Modifier.padding(12.dp)) {
+                        Text(
+                            text = "Detailed Metrics",
+                            style = MaterialTheme.typography.titleSmall,
+                            modifier = Modifier.padding(bottom = 8.dp)
+                        )
+                        
+                        MemoryDetailRow("Java Heap Used", MemoryMetrics.formatMB(memoryInfo.javaHeapUsedMB))
+                        MemoryDetailRow("Java Heap Max", MemoryMetrics.formatMB(memoryInfo.javaHeapMaxMB))
+                        MemoryDetailRow("Java Heap Available", MemoryMetrics.formatMB(memoryInfo.javaHeapAvailableMB))
+                        
+                        HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                        
+                        MemoryDetailRow("Native Heap Used", MemoryMetrics.formatMB(memoryInfo.nativeHeapUsedMB))
+                        MemoryDetailRow("Native Heap Size", MemoryMetrics.formatMB(memoryInfo.nativeHeapAllocatedMB))
+                        
+                        HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                        
+                        MemoryDetailRow("Device Total", MemoryMetrics.formatMB(memoryInfo.deviceTotalMemoryMB))
+                        MemoryDetailRow("Device Available", MemoryMetrics.formatMB(memoryInfo.deviceAvailableMemoryMB))
+                        MemoryDetailRow("Low Memory Threshold", MemoryMetrics.formatMB(memoryInfo.lowMemoryThresholdMB))
+                    }
+                }
+            }
+            
+            // Action buttons
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                TextButton(
+                    onClick = onToggleDetails,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text(if (showDetails) "Hide Details" else "Show Details")
+                }
+                
+                OutlinedButton(
+                    onClick = onForceGc,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("Force GC")
+                }
+            }
+            
+            // Navigate to full memory screen button
+            if (onNavigateToMemory != null) {
+                TextButton(
+                    onClick = onNavigateToMemory,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Memory,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("Open Full Memory Dashboard")
+                }
+            }
+        } else {
+            // Loading state
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                CircularProgressIndicator(modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(8.dp))
+                Text("Loading memory info...", style = MaterialTheme.typography.bodySmall)
+            }
+        }
+    }
+}
+
+/**
+ * Single row for memory detail display
+ */
+@Composable
+fun MemoryDetailRow(label: String, value: String, modifier: Modifier = Modifier) {
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(vertical = 2.dp),
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Text(
+            text = value,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurface
+        )
     }
 }
     

@@ -239,6 +239,18 @@ class SharedAsr(
         _listeningState.value = AsrListeningState.FOLLOW_UP_WINDOW
         Log.i(TAG, "Follow-up window started (5 seconds)")
     }
+    
+    /**
+     * Manually activate listening mode (same as wake word detection)
+     * This allows users to tap the microphone to start listening
+     * without saying the wake word
+     */
+    fun activateListening() {
+        if (!isManuallyMuted && !isPaused) {
+            _listeningState.value = AsrListeningState.ACTIVELY_LISTENING
+            Log.i(TAG, "Listening manually activated via tap")
+        }
+    }
 
     fun isAsrPaused(): Boolean {
         return isPaused
