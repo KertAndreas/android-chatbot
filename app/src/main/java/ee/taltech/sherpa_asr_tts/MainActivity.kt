@@ -14,6 +14,7 @@ import ee.taltech.sherpa_asr_tts.ui.auth.AuthViewModel
 import ee.taltech.sherpa_asr_tts.ui.chat.ChatScreen
 import ee.taltech.sherpa_asr_tts.ui.chat.ChatViewModel
 import ee.taltech.sherpa_asr_tts.ui.history.ChatHistoryScreen
+import ee.taltech.sherpa_asr_tts.ui.memory.MemoryScreen
 import ee.taltech.sherpa_asr_tts.ui.theme.SherpaasrttsTheme
 import kotlinx.coroutines.GlobalScope
 
@@ -73,7 +74,7 @@ class MainActivity : ComponentActivity() {
                 
                 AppNavigation(
                     authViewModel = authViewModel,
-                    chatContent = { onNavigateToHistory, onLogout ->
+                    chatContent = { onNavigateToHistory, onNavigateToMemory, onLogout ->
                         val user = currentUser
                         if (user != null) {
                             val chatVm = getOrCreateChatViewModel(user.id)
@@ -81,6 +82,7 @@ class MainActivity : ComponentActivity() {
                                 chatViewModel = chatVm,
                                 currentUser = user,
                                 onNavigateToHistory = onNavigateToHistory,
+                                onNavigateToMemory = onNavigateToMemory,
                                 onLogout = {
                                     clearChatViewModel()
                                     onLogout()
@@ -101,6 +103,11 @@ class MainActivity : ComponentActivity() {
                                 }
                             )
                         }
+                    },
+                    memoryContent = { onNavigateBack ->
+                        MemoryScreen(
+                            onNavigateBack = onNavigateBack
+                        )
                     }
                 )
             }
