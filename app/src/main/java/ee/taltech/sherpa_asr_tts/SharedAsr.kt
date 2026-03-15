@@ -25,18 +25,22 @@ enum class AsrListeningState {
     WAITING_FOR_WAKE_WORD,
     ACTIVELY_LISTENING,
     FOLLOW_UP_WINDOW,  // 5 second window after response where user can speak without wake word
+    SPEAKING,          // TTS is speaking - user can say "stop" to interrupt
     PAUSED
 }
 
 @SuppressLint("MissingPermission")
 class SharedAsr(
     val context: Context,
-    externalScope: CoroutineScope
+    externalScope: CoroutineScope,
+    private val hasAudioPermission: Boolean = false
 ) {
     companion object {
         val TAG = this::class.java.declaringClass!!.simpleName
         // Wake word variations (lowercase for comparison)
         val WAKE_WORDS = listOf("hei robot", "hey robot", "ei robot", "hei roboti")
+        // Stop words to interrupt TTS (lowercase for comparison)
+        val STOP_WORDS = listOf("stop", "stopp", "peata", "lõpeta", "vait")
     }
 
     private val sampleRateInHz = 16000
@@ -51,12 +55,23 @@ class SharedAsr(
     private lateinit var recognizer: OnlineRecognizer
     private var isPaused: Boolean = false
     private var isManuallyMuted: Boolean = false
-    private var isTtsPaused: Boolean = false  // Separate flag for TTS pause (doesn't affect UI state)
+    private var isTtsSpeaking: Boolean = false  // Flag for when TTS is playing
     
     // Wake word detection
     private var wakeWordEnabled: Boolean = true
     private val _listeningState = MutableStateFlow(AsrListeningState.WAITING_FOR_WAKE_WORD)
     val listeningState: StateFlow<AsrListeningState> = _listeningState.asStateFlow()
+    
+    // Stop word callback
+    private var stopWordCallback: (() -> Unit)? = null
+    
+    // Flag to request stream reset (used when stopping TTS)
+    @Volatile
+    private var needsStreamReset: Boolean = false
+    
+    // Timestamp when TTS stopped - used for cooldown period
+    private var ttsStoppedTimestamp: Long = 0
+    private val ttsStopCooldownMs: Long = 500 // 500ms cooldown after TTS stops
     
     // Follow-up window timing
     private var followUpWindowStartTime: Long = 0
@@ -68,9 +83,15 @@ class SharedAsr(
 
     private val _textUpdates = callbackFlow<String>
     {
+        if (!hasAudioPermission) {
+            Log.e(TAG, "Cannot start ASR: RECORD_AUDIO perimission not granted")
+            awaitClose {  }
+            return@callbackFlow
+        }
         val micOk = initMicrophone()
         if (!micOk) {
             Log.e(TAG, "Failed to initialize microphone")
+            awaitClose {  }
             return@callbackFlow
         }
         Log.i(TAG, "state: ${audioRecord?.state}")
@@ -85,19 +106,53 @@ class SharedAsr(
 
         // what coroutine scope to use here?
         while (true) {
+            // Check if stream reset was requested (e.g., after stopping TTS)
+            if (needsStreamReset) {
+                Log.i(TAG, "Resetting ASR stream as requested")
+                recognizer.reset(stream)
+                prevText = ""
+                needsStreamReset = false
+                // Skip this iteration to give time for the reset
+                try {
+                    Thread.sleep(50)
+                } catch (e: InterruptedException) {
+                    // Continue loop
+                }
+                continue
+            }
+            
+            // Skip processing when paused (during TTS or manually muted)
             if (isPaused) {
-                // Skip processing when paused to prevent feedback loops
-                // Only show PAUSED state if manually muted, not during TTS playback
                 if (isManuallyMuted) {
                     _listeningState.value = AsrListeningState.PAUSED
                 }
-                // During TTS pause, keep the current state (WAITING_FOR_WAKE_WORD)
                 try {
                     Thread.sleep(50) // Sleep briefly to avoid busy waiting
                 } catch (e: InterruptedException) {
                     // Continue loop
                 }
                 continue
+            }
+            
+            // Cooldown period after TTS stops - ignore audio to prevent feedback
+            if (ttsStoppedTimestamp > 0) {
+                val elapsed = System.currentTimeMillis() - ttsStoppedTimestamp
+                if (elapsed < ttsStopCooldownMs) {
+                    // During cooldown, read and discard audio to keep buffer clear
+                    audioRecord?.read(buffer, 0, buffer.size)
+                    try {
+                        Thread.sleep(50)
+                    } catch (e: InterruptedException) {
+                        // Continue loop
+                    }
+                    continue
+                } else {
+                    // Cooldown finished, reset stream and clear timestamp
+                    Log.i(TAG, "Cooldown finished, resetting stream")
+                    recognizer.reset(stream)
+                    prevText = ""
+                    ttsStoppedTimestamp = 0
+                }
             }
 
             val ret = audioRecord?.read(buffer, 0, buffer.size)
@@ -123,6 +178,17 @@ class SharedAsr(
                     text = recognizer.getResult(stream).text.trim()
                 }
 
+                // During TTS speaking - just keep buffer clear, don't process
+                // Voice stop word is disabled to prevent feedback loops
+                if (isTtsSpeaking && _listeningState.value == AsrListeningState.SPEAKING) {
+                    // Reset on endpoint to keep buffer clear
+                    if (isEndpoint) {
+                        recognizer.reset(stream)
+                        prevText = ""
+                    }
+                    continue
+                }
+                
                 // Check for wake word if in wake word mode
                 if (wakeWordEnabled && _listeningState.value == AsrListeningState.WAITING_FOR_WAKE_WORD) {
                     if (text.isNotBlank() && containsWakeWord(text)) {
@@ -209,20 +275,40 @@ class SharedAsr(
         return _textUpdates
     }
 
-    fun pauseAsr() {
-        // Only pause if not manually muted - this is for TTS playback pause
+    /**
+     * Set callback for stop word detection
+     */
+    fun setStopWordCallback(callback: (() -> Unit)?) {
+        stopWordCallback = callback
+    }
+    
+    /**
+     * Start TTS speaking mode - ASR paused during TTS to prevent feedback
+     */
+    fun startSpeakingMode() {
         if (!isManuallyMuted) {
-            isTtsPaused = true
-            isPaused = true
-            Log.i(TAG, "ASR paused for TTS")
+            isTtsSpeaking = true
+            isPaused = true  // Pause ASR completely during TTS to prevent feedback
+            _listeningState.value = AsrListeningState.SPEAKING
+            Log.i(TAG, "ASR in speaking mode - paused to prevent feedback")
         }
     }
-
-    fun resumeAsr() {
-        // Only resume if not manually muted
+    
+    /**
+     * Stop TTS speaking mode and resume normal operation
+     * @param wasInterrupted true if TTS was stopped via button, false if it finished naturally
+     */
+    fun stopSpeakingMode(wasInterrupted: Boolean = false) {
         if (!isManuallyMuted) {
-            Thread.sleep(200)
-            isTtsPaused = false
+            isTtsSpeaking = false
+            
+            if (wasInterrupted) {
+                // Request stream reset and set cooldown
+                needsStreamReset = true
+                ttsStoppedTimestamp = System.currentTimeMillis()
+                Log.i(TAG, "TTS interrupted, requesting stream reset with cooldown")
+            }
+            
             isPaused = false
             // After TTS finishes, start follow-up window
             if (wakeWordEnabled) {
@@ -230,7 +316,31 @@ class SharedAsr(
             } else {
                 _listeningState.value = AsrListeningState.ACTIVELY_LISTENING
             }
-            Log.i(TAG, "ASR resumed after TTS, starting follow-up window")
+            Log.i(TAG, "ASR stopped speaking mode, starting follow-up window")
+        }
+    }
+    
+    /**
+     * Called when TTS is interrupted via stop button
+     * Requests ASR stream reset to clear any buffered TTS audio
+     */
+    fun onTtsInterrupted() {
+        needsStreamReset = true
+        ttsStoppedTimestamp = System.currentTimeMillis()
+        Log.i(TAG, "TTS interrupted notification received")
+    }
+    
+    fun pauseAsr() {
+        // Only pause if not manually muted - this is for TTS playback
+        if (!isManuallyMuted) {
+            startSpeakingMode()
+        }
+    }
+
+    fun resumeAsr() {
+        // Only resume if not manually muted
+        if (!isManuallyMuted) {
+            stopSpeakingMode(wasInterrupted = false)
         }
     }
     
@@ -309,6 +419,13 @@ class SharedAsr(
             lowerText.contains(wakeWord)
         }
     }
+    
+    private fun containsStopWord(text: String): Boolean {
+        val lowerText = text.lowercase()
+        return STOP_WORDS.any { stopWord ->
+            lowerText.contains(stopWord)
+        }
+    }
 
     private fun initModel() {
         var config = OnlineRecognizerConfig(
@@ -332,7 +449,16 @@ class SharedAsr(
 
     @SuppressLint("MissingPermission")
     private fun initMicrophone(): Boolean {
+        if (!hasAudioPermission) {
+            Log.e(TAG, "Cannot initialize microphone: RECORD_AUDIO permission not granted")
+            return false
+        }
         val numBytes = AudioRecord.getMinBufferSize(sampleRateInHz, channelConfig, audioFormat)
+
+        if (numBytes == AudioRecord.ERROR || numBytes == AudioRecord.ERROR_BAD_VALUE) {
+            Log.e(TAG, "Failed to get minimum buffer size: $numBytes")
+            return false
+        }
 
         audioRecord = AudioRecord(
             audioSource,
@@ -341,6 +467,13 @@ class SharedAsr(
             audioFormat,
             numBytes * 2 // a sample has two bytes as we are using 16-bit PCM
         )
+
+        if (audioRecord?.state != AudioRecord.STATE_INITIALIZED) {
+            Log.e(TAG, "AudioRecord failed to initialize, state: ${audioRecord?.state}")
+            audioRecord?.release()
+            audioRecord = null
+            return false
+        }
         return true
     }
 }

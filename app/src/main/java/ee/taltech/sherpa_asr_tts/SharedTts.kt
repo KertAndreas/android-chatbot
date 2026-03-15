@@ -23,6 +23,7 @@ class SharedTts(
 
     private var stopped: Boolean = false
     private var ttsCompletionCallback: (() -> Unit)? = null
+    private var isSpeaking: Boolean = false
 
     private lateinit var tts: OfflineTts
     private lateinit var track: AudioTrack
@@ -121,6 +122,7 @@ class SharedTts(
         track.play()
 
         stopped = false
+        isSpeaking = true
         Thread {
             val audio = tts.generateWithCallback(
                 text = text.trim(),
@@ -134,6 +136,8 @@ class SharedTts(
                 "audio.samples.size: ${audio.samples.size} audio.sampleRate: ${audio.sampleRate}"
             )
 
+            isSpeaking = false
+            
             // TTS generation and playback is complete
             Log.i(TAG, "TTS generation completed, triggering completion callback")
             ttsCompletionCallback?.invoke()
@@ -156,6 +160,29 @@ class SharedTts(
 
     fun clearTtsCompletionCallback() {
         ttsCompletionCallback = null
+    }
+    
+    /**
+     * Stop TTS playback immediately
+     * Used when user says stop word or clicks stop button
+     */
+    fun stopTts() {
+        if (isSpeaking) {
+            Log.i(TAG, "Stopping TTS playback")
+            stopped = true
+            isSpeaking = false
+            track.pause()
+            track.flush()
+            // Trigger completion callback so ASR can resume properly
+            ttsCompletionCallback?.invoke()
+        }
+    }
+    
+    /**
+     * Check if TTS is currently speaking
+     */
+    fun isSpeaking(): Boolean {
+        return isSpeaking
     }
 
 }
