@@ -37,6 +37,8 @@ import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MicOff
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -231,6 +233,10 @@ fun ChatContent(
                         if (listeningState == AsrListeningState.WAITING_FOR_WAKE_WORD) {
                             chatViewModel.activateListening()
                         }
+                    },
+                    onStopClick = {
+                        // Stop TTS playback when user clicks stop button
+                        chatViewModel.stopTts()
                     }
                 )
                 
@@ -242,9 +248,6 @@ fun ChatContent(
                 
                 // Chat interface showing conversation history
                 ChatInterface(chatViewModel = chatViewModel, modifier = Modifier.weight(1f))
-                
-                // LLM Response Section
-                LlmResponseView(chatViewModel = chatViewModel, finalText = finalText.value)
             }
         }
     }
@@ -254,7 +257,8 @@ fun ChatContent(
 fun ListeningStateIndicator(
     listeningState: AsrListeningState,
     modifier: Modifier = Modifier,
-    onMicClick: (() -> Unit)? = null
+    onMicClick: (() -> Unit)? = null,
+    onStopClick: (() -> Unit)? = null
 ) {
     val infiniteTransition = rememberInfiniteTransition(label = "listening")
     val pulseScale by infiniteTransition.animateFloat(
@@ -272,6 +276,7 @@ fun ListeningStateIndicator(
             AsrListeningState.WAITING_FOR_WAKE_WORD -> MaterialTheme.colorScheme.surfaceVariant
             AsrListeningState.ACTIVELY_LISTENING -> MaterialTheme.colorScheme.primaryContainer
             AsrListeningState.FOLLOW_UP_WINDOW -> MaterialTheme.colorScheme.tertiaryContainer
+            AsrListeningState.SPEAKING -> MaterialTheme.colorScheme.secondaryContainer
             AsrListeningState.PAUSED -> MaterialTheme.colorScheme.errorContainer
         },
         label = "bgColor"
@@ -282,6 +287,7 @@ fun ListeningStateIndicator(
             AsrListeningState.WAITING_FOR_WAKE_WORD -> MaterialTheme.colorScheme.onSurfaceVariant
             AsrListeningState.ACTIVELY_LISTENING -> MaterialTheme.colorScheme.primary
             AsrListeningState.FOLLOW_UP_WINDOW -> MaterialTheme.colorScheme.tertiary
+            AsrListeningState.SPEAKING -> MaterialTheme.colorScheme.secondary
             AsrListeningState.PAUSED -> MaterialTheme.colorScheme.error
         },
         label = "iconColor"
@@ -300,28 +306,38 @@ fun ListeningStateIndicator(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.Center
         ) {
-            // Microphone icon - clickable when waiting for wake word
-            val isClickable = listeningState == AsrListeningState.WAITING_FOR_WAKE_WORD && onMicClick != null
+            // Icon selection based on state
+            val isMicClickable = listeningState == AsrListeningState.WAITING_FOR_WAKE_WORD && onMicClick != null
+            val isStopClickable = listeningState == AsrListeningState.SPEAKING && onStopClick != null
+            
             Box(
                 modifier = Modifier
                     .size(Dp(48f))
                     .scale(if (listeningState == AsrListeningState.ACTIVELY_LISTENING ||
-                               listeningState == AsrListeningState.FOLLOW_UP_WINDOW) pulseScale else 1f)
+                               listeningState == AsrListeningState.FOLLOW_UP_WINDOW ||
+                               listeningState == AsrListeningState.SPEAKING) pulseScale else 1f)
                     .clip(CircleShape)
                     .background(iconColor.copy(alpha = 0.2f), CircleShape)
                     .then(
-                        if (isClickable) {
-                            Modifier.clickable { onMicClick?.invoke() }
-                        } else {
-                            Modifier
+                        when {
+                            isMicClickable -> Modifier.clickable { onMicClick?.invoke() }
+                            isStopClickable -> Modifier.clickable { onStopClick?.invoke() }
+                            else -> Modifier
                         }
                     ),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
-                    imageVector = if (listeningState == AsrListeningState.PAUSED)
-                        Icons.Default.MicOff else Icons.Default.Mic,
-                    contentDescription = if (isClickable) "Tap to start listening" else "Microphone status",
+                    imageVector = when (listeningState) {
+                        AsrListeningState.PAUSED -> Icons.Default.MicOff
+                        AsrListeningState.SPEAKING -> Icons.Default.VolumeUp
+                        else -> Icons.Default.Mic
+                    },
+                    contentDescription = when {
+                        isMicClickable -> "Tap to start listening"
+                        isStopClickable -> "Tap to stop speaking"
+                        else -> "Status indicator"
+                    },
                     tint = iconColor,
                     modifier = Modifier.size(Dp(28f))
                 )
@@ -329,12 +345,13 @@ fun ListeningStateIndicator(
             
             Spacer(modifier = Modifier.width(Dp(16f)))
             
-            Column {
+            Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = when (listeningState) {
                         AsrListeningState.WAITING_FOR_WAKE_WORD -> "Say \"Hei Robot\" or tap mic"
                         AsrListeningState.ACTIVELY_LISTENING -> "Listening..."
                         AsrListeningState.FOLLOW_UP_WINDOW -> "Ready for follow-up"
+                        AsrListeningState.SPEAKING -> "Speaking..."
                         AsrListeningState.PAUSED -> "Microphone muted"
                     },
                     style = MaterialTheme.typography.titleMedium,
@@ -345,11 +362,31 @@ fun ListeningStateIndicator(
                         AsrListeningState.WAITING_FOR_WAKE_WORD -> "Tap microphone to start listening"
                         AsrListeningState.ACTIVELY_LISTENING -> "Speak your message now"
                         AsrListeningState.FOLLOW_UP_WINDOW -> "Speak now or wait 5s for wake word mode"
+                        AsrListeningState.SPEAKING -> "Tap stop button to interrupt"
                         AsrListeningState.PAUSED -> "Manually muted - toggle in settings"
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = iconColor.copy(alpha = 0.7f)
                 )
+            }
+            
+            // Stop button - visible only when speaking
+            if (listeningState == AsrListeningState.SPEAKING && onStopClick != null) {
+                Box(
+                    modifier = Modifier
+                        .size(Dp(40f))
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.error, CircleShape)
+                        .clickable { onStopClick.invoke() },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Stop,
+                        contentDescription = "Stop speaking",
+                        tint = MaterialTheme.colorScheme.onError,
+                        modifier = Modifier.size(Dp(24f))
+                    )
+                }
             }
         }
     }
@@ -815,60 +852,6 @@ fun MemoryDetailRow(label: String, value: String, modifier: Modifier = Modifier)
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurface
         )
-    }
-}
-    
-@Composable
-fun LlmResponseView(chatViewModel: ChatViewModel, finalText: String, modifier: Modifier = Modifier) {
-    val llmResponse by chatViewModel.llmResponse.collectAsState()
-    val isLlmProcessing by chatViewModel.isLlmProcessing.collectAsState()
-    val toolExecutionStatus by chatViewModel.toolExecutionStatus.collectAsState()
-    
-    Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(top = Dp(16f))
-    ) {
-        Text("LLM Response", modifier = Modifier.padding(bottom = Dp(8f)))
-        
-        // Tool execution status
-        if (toolExecutionStatus.isNotBlank()) {
-            Text(
-                text = toolExecutionStatus,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.secondary,
-                modifier = Modifier.padding(bottom = Dp(4f))
-            )
-        }
-        
-        // LLM response display
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(Dp(100f))
-                .padding(bottom = Dp(8f))
-        ) {
-            if (isLlmProcessing) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    CircularProgressIndicator(modifier = Modifier.size(24.dp))
-                    Text("Thinking...")
-                }
-            } else {
-                Text(llmResponse)
-            }
-        }
-        
-        // Manual LLM process button
-        Button(
-            onClick = { chatViewModel.processFinalSentenceWithLlm(finalText) },
-            enabled = !isLlmProcessing && finalText.isNotBlank(),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Text("Process with LLM")
-        }
     }
 }
 

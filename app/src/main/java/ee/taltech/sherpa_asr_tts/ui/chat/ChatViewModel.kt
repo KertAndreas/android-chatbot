@@ -89,6 +89,11 @@ class ChatViewModel(
         asr.setWakeWordEnabled(true)
         asr.manualUnmuteAsr()
         
+        // Set up stop word callback
+        asr.setStopWordCallback {
+            stopTts()
+        }
+        
         // Load or create initial session
         viewModelScope.launch {
             loadOrCreateSession()
@@ -277,6 +282,23 @@ class ChatViewModel(
         }
 
         sharedTts?.generateAndPlay(text, 0, 1f)
+    }
+    
+    /**
+     * Stop TTS playback immediately
+     * Can be called from UI button or triggered by stop word detection
+     */
+    fun stopTts() {
+        // Notify ASR that TTS was interrupted to reset stream and apply cooldown
+        asr.onTtsInterrupted()
+        sharedTts?.stopTts()
+    }
+    
+    /**
+     * Check if TTS is currently speaking
+     */
+    fun isTtsSpeaking(): Boolean {
+        return sharedTts?.isSpeaking() ?: false
     }
     
     // ==================== LLM Processing ====================
