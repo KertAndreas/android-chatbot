@@ -1,12 +1,18 @@
 package ee.taltech.sherpa_asr_tts
 
+import android.Manifest
+import android.content.pm.PackageManager
 import android.os.Bundle
+import android.util.Log
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import ee.taltech.sherpa_asr_tts.navigation.AppNavigation
@@ -22,6 +28,19 @@ class MainActivity : ComponentActivity() {
 
     companion object {
         val TAG = this::class.java.declaringClass!!.simpleName
+    }
+    
+    private val hasAudioPermission = mutableStateOf(false)
+    
+    private val requestPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { isGranted: Boolean ->
+        hasAudioPermission.value = isGranted
+        if (isGranted) {
+            Log.i(TAG, "RECORD_AUDIO permission granted")
+        } else {
+            Log.e(TAG, "RECORD_AUDIO permission denied")
+        }
     }
     
     private val authViewModel by viewModels<AuthViewModel>(
@@ -49,14 +68,16 @@ class MainActivity : ComponentActivity() {
         
         val app = application as SherpaApplication
         val newVm = ChatViewModel(
-            asr = SharedAsr(applicationContext, GlobalScope),
+            asr = SharedAsr(applicationContext, GlobalScope, hasAudioPermission.value),
             context = applicationContext,
             externalScope = GlobalScope,
             chatRepository = app.chatRepository,
             userId = userId
         )
         chatViewModel = newVm
-        newVm.startListeningForFinalSentences()
+        if (hasAudioPermission.value) {
+            newVm.startListeningForFinalSentences()
+        }
         return newVm
     }
     
@@ -68,6 +89,10 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        
+        // Check and request audio permission
+        checkAndRequestAudioPermission()
+        
         setContent {
             SherpaasrttsTheme {
                 val currentUser by authViewModel.currentUser.collectAsState()
@@ -110,6 +135,28 @@ class MainActivity : ComponentActivity() {
                         )
                     }
                 )
+            }
+        }
+    }
+    
+    private fun checkAndRequestAudioPermission() {
+        when {
+            ContextCompat.checkSelfPermission(
+                this,
+                Manifest.permission.RECORD_AUDIO
+            ) == PackageManager.PERMISSION_GRANTED -> {
+                hasAudioPermission.value = true
+                Log.i(TAG, "RECORD_AUDIO permission already granted")
+            }
+            shouldShowRequestPermissionRationale(Manifest.permission.RECORD_AUDIO) -> {
+                // Show rationale if needed, then request
+                Log.i(TAG, "Showing permission rationale")
+                requestPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+            }
+            else -> {
+                // Request the permission
+                Log.i(TAG, "Requesting RECORD_AUDIO permission")
+                requestPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
             }
         }
     }

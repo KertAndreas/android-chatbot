@@ -74,6 +74,7 @@ import androidx.compose.ui.unit.dp
 import com.google.accompanist.permissions.ExperimentalPermissionsApi
 import com.google.accompanist.permissions.rememberMultiplePermissionsState
 import ee.taltech.sherpa_asr_tts.AsrListeningState
+import ee.taltech.sherpa_asr_tts.VadState
 import ee.taltech.sherpa_asr_tts.data.models.ChatMessage
 import ee.taltech.sherpa_asr_tts.data.models.User
 import ee.taltech.sherpa_asr_tts.utils.MemoryInfo
@@ -151,6 +152,7 @@ fun ChatContent(
     val currentSession by chatViewModel.currentSession.collectAsState()
     val isLoadingSession by chatViewModel.isLoadingSession.collectAsState()
     val listeningState by chatViewModel.getListeningState().collectAsState()
+    val vadState by chatViewModel.getVadState().collectAsState()
 
     Scaffold(
         modifier = modifier.fillMaxSize(),
@@ -223,9 +225,10 @@ fun ChatContent(
                     ),
                 horizontalAlignment = Alignment.Start
             ) {
-                // Listening state indicator
+                // Listening state indicator with VAD visualization
                 ListeningStateIndicator(
                     listeningState = listeningState,
+                    vadState = vadState,
                     onMicClick = {
                         // Only activate if waiting for wake word (not already listening or paused)
                         if (listeningState == AsrListeningState.WAITING_FOR_WAKE_WORD) {
@@ -242,9 +245,6 @@ fun ChatContent(
                 
                 // Chat interface showing conversation history
                 ChatInterface(chatViewModel = chatViewModel, modifier = Modifier.weight(1f))
-                
-                // LLM Response Section
-                LlmResponseView(chatViewModel = chatViewModel, finalText = finalText.value)
             }
         }
     }
@@ -253,6 +253,7 @@ fun ChatContent(
 @Composable
 fun ListeningStateIndicator(
     listeningState: AsrListeningState,
+    vadState: VadState = VadState.SILENCE,
     modifier: Modifier = Modifier,
     onMicClick: (() -> Unit)? = null
 ) {
@@ -265,6 +266,17 @@ fun ListeningStateIndicator(
             repeatMode = RepeatMode.Reverse
         ),
         label = "pulse"
+    )
+    
+    // VAD indicator animation - faster pulse when speech detected
+    val vadPulseScale by infiniteTransition.animateFloat(
+        initialValue = 1f,
+        targetValue = 1.3f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(300),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "vadPulse"
     )
     
     val backgroundColor by animateColorAsState(
@@ -285,6 +297,17 @@ fun ListeningStateIndicator(
             AsrListeningState.PAUSED -> MaterialTheme.colorScheme.error
         },
         label = "iconColor"
+    )
+    
+    // VAD indicator color - green when speech detected
+    val vadIndicatorColor by animateColorAsState(
+        targetValue = when (vadState) {
+            VadState.SILENCE -> Color.Gray.copy(alpha = 0.3f)
+            VadState.SPEECH_START -> Color(0xFF4CAF50)  // Green
+            VadState.SPEECH -> Color(0xFF4CAF50)  // Green
+            VadState.SPEECH_END -> Color(0xFFFFC107)  // Amber
+        },
+        label = "vadColor"
     )
     
     Card(
@@ -327,7 +350,17 @@ fun ListeningStateIndicator(
                 )
             }
             
-            Spacer(modifier = Modifier.width(Dp(16f)))
+            // VAD indicator dot - shows voice activity
+            Spacer(modifier = Modifier.width(Dp(8f)))
+            Box(
+                modifier = Modifier
+                    .size(Dp(12f))
+                    .scale(if (vadState == VadState.SPEECH || vadState == VadState.SPEECH_START) vadPulseScale else 1f)
+                    .clip(CircleShape)
+                    .background(vadIndicatorColor, CircleShape)
+            )
+            
+            Spacer(modifier = Modifier.width(Dp(12f)))
             
             Column {
                 Text(
@@ -340,16 +373,34 @@ fun ListeningStateIndicator(
                     style = MaterialTheme.typography.titleMedium,
                     color = iconColor
                 )
-                Text(
-                    text = when (listeningState) {
-                        AsrListeningState.WAITING_FOR_WAKE_WORD -> "Tap microphone to start listening"
-                        AsrListeningState.ACTIVELY_LISTENING -> "Speak your message now"
-                        AsrListeningState.FOLLOW_UP_WINDOW -> "Speak now or wait 5s for wake word mode"
-                        AsrListeningState.PAUSED -> "Manually muted - toggle in settings"
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = iconColor.copy(alpha = 0.7f)
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = when (listeningState) {
+                            AsrListeningState.WAITING_FOR_WAKE_WORD -> "Tap microphone to start listening"
+                            AsrListeningState.ACTIVELY_LISTENING -> "Speak your message now"
+                            AsrListeningState.FOLLOW_UP_WINDOW -> "Speak now or wait 5s for wake word mode"
+                            AsrListeningState.PAUSED -> "Manually muted - toggle in settings"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = iconColor.copy(alpha = 0.7f)
+                    )
+                    // VAD status text
+                    if (listeningState != AsrListeningState.PAUSED) {
+                        Spacer(modifier = Modifier.width(Dp(8f)))
+                        Text(
+                            text = when (vadState) {
+                                VadState.SILENCE -> "• Silence"
+                                VadState.SPEECH_START -> "• Speech ▶"
+                                VadState.SPEECH -> "• Speaking"
+                                VadState.SPEECH_END -> "• Speech ■"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = vadIndicatorColor
+                        )
+                    }
+                }
             }
         }
     }
@@ -815,60 +866,6 @@ fun MemoryDetailRow(label: String, value: String, modifier: Modifier = Modifier)
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurface
         )
-    }
-}
-    
-@Composable
-fun LlmResponseView(chatViewModel: ChatViewModel, finalText: String, modifier: Modifier = Modifier) {
-    val llmResponse by chatViewModel.llmResponse.collectAsState()
-    val isLlmProcessing by chatViewModel.isLlmProcessing.collectAsState()
-    val toolExecutionStatus by chatViewModel.toolExecutionStatus.collectAsState()
-    
-    Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(top = Dp(16f))
-    ) {
-        Text("LLM Response", modifier = Modifier.padding(bottom = Dp(8f)))
-        
-        // Tool execution status
-        if (toolExecutionStatus.isNotBlank()) {
-            Text(
-                text = toolExecutionStatus,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.secondary,
-                modifier = Modifier.padding(bottom = Dp(4f))
-            )
-        }
-        
-        // LLM response display
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(Dp(100f))
-                .padding(bottom = Dp(8f))
-        ) {
-            if (isLlmProcessing) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    CircularProgressIndicator(modifier = Modifier.size(24.dp))
-                    Text("Thinking...")
-                }
-            } else {
-                Text(llmResponse)
-            }
-        }
-        
-        // Manual LLM process button
-        Button(
-            onClick = { chatViewModel.processFinalSentenceWithLlm(finalText) },
-            enabled = !isLlmProcessing && finalText.isNotBlank(),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Text("Process with LLM")
-        }
     }
 }
 

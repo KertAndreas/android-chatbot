@@ -31,7 +31,9 @@ enum class AsrListeningState {
 @SuppressLint("MissingPermission")
 class SharedAsr(
     val context: Context,
-    externalScope: CoroutineScope
+    externalScope: CoroutineScope,
+    private val hasAudioPermission: Boolean = false,
+    private val enableVad: Boolean = true  // Enable VAD by default
 ) {
     companion object {
         val TAG = this::class.java.declaringClass!!.simpleName
@@ -53,6 +55,14 @@ class SharedAsr(
     private var isManuallyMuted: Boolean = false
     private var isTtsPaused: Boolean = false  // Separate flag for TTS pause (doesn't affect UI state)
     
+    // Voice Activity Detection (using simple energy-based VAD)
+    private var simpleVad: SimpleVad? = null
+    private var vadEnabled: Boolean = enableVad
+    
+    // VAD state flow for UI
+    private val _vadState = MutableStateFlow(VadState.SILENCE)
+    val vadState: StateFlow<VadState> = _vadState.asStateFlow()
+    
     // Wake word detection
     private var wakeWordEnabled: Boolean = true
     private val _listeningState = MutableStateFlow(AsrListeningState.WAITING_FOR_WAKE_WORD)
@@ -64,13 +74,38 @@ class SharedAsr(
 
     init {
         initModel()
+        initVad()
+    }
+    
+    /**
+     * Initialize Voice Activity Detection
+     */
+    private fun initVad() {
+        if (vadEnabled) {
+            try {
+                // Use simple energy-based VAD (no JNI required)
+                simpleVad = SimpleVad.createDefault()
+                Log.i(TAG, "Simple VAD initialized successfully")
+            } catch (e: Exception) {
+                Log.e(TAG, "Failed to initialize VAD: ${e.message}", e)
+                simpleVad = null
+                vadEnabled = false
+            }
+        }
     }
 
     private val _textUpdates = callbackFlow<String>
     {
+        if (!hasAudioPermission) {
+            Log.e(TAG, "Cannot start ASR: RECORD_AUDIO permission not granted")
+            awaitClose { }
+            return@callbackFlow
+        }
+        
         val micOk = initMicrophone()
         if (!micOk) {
             Log.e(TAG, "Failed to initialize microphone")
+            awaitClose { }
             return@callbackFlow
         }
         Log.i(TAG, "state: ${audioRecord?.state}")
@@ -82,6 +117,11 @@ class SharedAsr(
         val buffer = ShortArray(bufferSize)
 
         var prevText: String = ""
+        
+        // Track VAD-based speech detection for smarter endpoint handling
+        var vadSpeechStarted = false
+        var vadSilenceFrames = 0
+        val vadSilenceThreshold = 15 // ~1.5 seconds of silence after VAD detects speech end
 
         // what coroutine scope to use here?
         while (true) {
@@ -104,6 +144,54 @@ class SharedAsr(
             // Check if recording is active and we have data
             if (ret != null && ret > 0) {
                 val samples = FloatArray(ret) { buffer[it] / 32768.0f }
+                
+                // Process through VAD if enabled
+                var shouldProcessAsr = true
+                var vadDetectedSpeech = false
+                
+                if (vadEnabled && simpleVad != null) {
+                    val vadResult = simpleVad!!.processAudio(samples)
+                    _vadState.value = vadResult.state
+                    vadDetectedSpeech = vadResult.isSpeechDetected
+                    
+                    when (vadResult.state) {
+                        VadState.SILENCE -> {
+                            // In wake word mode, we still need to process to detect wake word
+                            // but we can be more aggressive about resetting
+                            if (_listeningState.value == AsrListeningState.WAITING_FOR_WAKE_WORD) {
+                                // Only process if we recently had speech (to catch trailing words)
+                                if (!vadSpeechStarted) {
+                                    shouldProcessAsr = false
+                                } else {
+                                    vadSilenceFrames++
+                                    if (vadSilenceFrames > vadSilenceThreshold) {
+                                        vadSpeechStarted = false
+                                        vadSilenceFrames = 0
+                                    }
+                                }
+                            }
+                        }
+                        VadState.SPEECH_START -> {
+                            vadSpeechStarted = true
+                            vadSilenceFrames = 0
+                            Log.d(TAG, "VAD: Speech started")
+                        }
+                        VadState.SPEECH -> {
+                            vadSpeechStarted = true
+                            vadSilenceFrames = 0
+                        }
+                        VadState.SPEECH_END -> {
+                            Log.d(TAG, "VAD: Speech ended")
+                            // Don't immediately stop - let ASR finish processing
+                        }
+                    }
+                }
+                
+                // Skip ASR processing if VAD says no speech (and we're in wake word mode)
+                if (!shouldProcessAsr) {
+                    continue
+                }
+                
                 stream.acceptWaveform(samples, sampleRate = sampleRateInHz)
                 while (recognizer.isReady(stream)) {
                     recognizer.decode(stream)
@@ -131,11 +219,14 @@ class SharedAsr(
                         trySend("wake_word_detected")
                         // Reset the stream to start fresh for actual command
                         recognizer.reset(stream)
+                        simpleVad?.reset()
+                        vadSpeechStarted = false
                         prevText = ""
                         continue
                     }
                     // In wake word mode, reset on endpoint to clear buffer
-                    if (isEndpoint) {
+                    // Use VAD to make smarter reset decisions
+                    if (isEndpoint || (_vadState.value == VadState.SPEECH_END && !vadDetectedSpeech)) {
                         recognizer.reset(stream)
                         prevText = ""
                     }
@@ -150,8 +241,16 @@ class SharedAsr(
                         Log.i(TAG, "Follow-up window expired, returning to wake word mode")
                         _listeningState.value = AsrListeningState.WAITING_FOR_WAKE_WORD
                         recognizer.reset(stream)
+                        simpleVad?.reset()
+                        vadSpeechStarted = false
                         prevText = ""
                         continue
+                    }
+                    
+                    // Use VAD to detect speech start in follow-up window
+                    if (vadEnabled && _vadState.value == VadState.SPEECH_START) {
+                        Log.i(TAG, "VAD detected speech in follow-up window")
+                        _listeningState.value = AsrListeningState.ACTIVELY_LISTENING
                     }
                     
                     // User started speaking within the window
@@ -178,11 +277,20 @@ class SharedAsr(
                         trySend(text)
                     }
 
-                    // end of speech detected, send the final sentence
-                    if (isEndpoint) {
+                    // Use VAD-enhanced endpoint detection
+                    // End speech when either:
+                    // 1. ASR endpoint is detected, OR
+                    // 2. VAD detects speech end and we have accumulated text
+                    val vadBasedEndpoint = vadEnabled && 
+                        _vadState.value == VadState.SPEECH_END && 
+                        prevText.isNotBlank()
+                    
+                    if (isEndpoint || vadBasedEndpoint) {
                         recognizer.reset(stream)
+                        simpleVad?.reset()
+                        vadSpeechStarted = false
                         if (prevText.isNotBlank()) {
-                            Log.e(TAG, "final: $text")
+                            Log.e(TAG, "final: $text (vadEndpoint: $vadBasedEndpoint)")
                             trySend("final: $text")
                             // After sending final, the ViewModel will start follow-up window after TTS
                         }
@@ -224,6 +332,8 @@ class SharedAsr(
             Thread.sleep(200)
             isTtsPaused = false
             isPaused = false
+            // Reset VAD state when resuming
+            simpleVad?.reset()
             // After TTS finishes, start follow-up window
             if (wakeWordEnabled) {
                 startFollowUpWindow()
@@ -248,6 +358,7 @@ class SharedAsr(
     fun activateListening() {
         if (!isManuallyMuted && !isPaused) {
             _listeningState.value = AsrListeningState.ACTIVELY_LISTENING
+            simpleVad?.reset()
             Log.i(TAG, "Listening manually activated via tap")
         }
     }
@@ -272,6 +383,8 @@ class SharedAsr(
         // Add a small delay before unpausing to ensure recording is ready
         Thread.sleep(100)
         isPaused = false
+        // Reset VAD state
+        simpleVad?.reset()
         // Restore the appropriate state
         if (wakeWordEnabled) {
             _listeningState.value = AsrListeningState.WAITING_FOR_WAKE_WORD
@@ -303,6 +416,44 @@ class SharedAsr(
         return _listeningState.value
     }
     
+    /**
+     * Enable or disable VAD
+     */
+    fun setVadEnabled(enabled: Boolean) {
+        vadEnabled = enabled
+        if (enabled && simpleVad == null) {
+            initVad()
+        }
+        Log.i(TAG, "VAD enabled: $enabled")
+    }
+    
+    /**
+     * Check if VAD is enabled
+     */
+    fun isVadEnabled(): Boolean {
+        return vadEnabled && simpleVad != null
+    }
+    
+    /**
+     * Get current VAD state
+     */
+    fun getVadState(): VadState {
+        return _vadState.value
+    }
+    
+    /**
+     * Set VAD sensitivity preset
+     * @param preset One of "default", "sensitive", or "strict"
+     */
+    fun setVadPreset(preset: String) {
+        simpleVad = when (preset) {
+            "sensitive" -> SimpleVad.createSensitive()
+            "strict" -> SimpleVad.createStrict()
+            else -> SimpleVad.createDefault()
+        }
+        Log.i(TAG, "VAD preset changed to: $preset")
+    }
+    
     private fun containsWakeWord(text: String): Boolean {
         val lowerText = text.lowercase()
         return WAKE_WORDS.any { wakeWord ->
@@ -332,7 +483,16 @@ class SharedAsr(
 
     @SuppressLint("MissingPermission")
     private fun initMicrophone(): Boolean {
+        if (!hasAudioPermission) {
+            Log.e(TAG, "Cannot initialize microphone: RECORD_AUDIO permission not granted")
+            return false
+        }
+        
         val numBytes = AudioRecord.getMinBufferSize(sampleRateInHz, channelConfig, audioFormat)
+        if (numBytes == AudioRecord.ERROR || numBytes == AudioRecord.ERROR_BAD_VALUE) {
+            Log.e(TAG, "Failed to get minimum buffer size: $numBytes")
+            return false
+        }
 
         audioRecord = AudioRecord(
             audioSource,
@@ -341,6 +501,14 @@ class SharedAsr(
             audioFormat,
             numBytes * 2 // a sample has two bytes as we are using 16-bit PCM
         )
+        
+        if (audioRecord?.state != AudioRecord.STATE_INITIALIZED) {
+            Log.e(TAG, "AudioRecord failed to initialize, state: ${audioRecord?.state}")
+            audioRecord?.release()
+            audioRecord = null
+            return false
+        }
+        
         return true
     }
 }
