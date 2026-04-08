@@ -94,6 +94,7 @@ fun ChatScreen(
     currentUser: User?,
     onNavigateToHistory: () -> Unit,
     onNavigateToMemory: () -> Unit,
+    onNavigateToAsrTtsTest: () -> Unit,
     onLogout: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -109,6 +110,7 @@ fun ChatScreen(
             currentUser = currentUser,
             onNavigateToHistory = onNavigateToHistory,
             onNavigateToMemory = onNavigateToMemory,
+            onNavigateToAsrTtsTest = onNavigateToAsrTtsTest,
             onLogout = onLogout,
             modifier = modifier
         )
@@ -136,6 +138,7 @@ fun ChatContent(
     currentUser: User?,
     onNavigateToHistory: () -> Unit,
     onNavigateToMemory: () -> Unit,
+    onNavigateToAsrTtsTest: () -> Unit,
     onLogout: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -189,6 +192,13 @@ fun ChatContent(
                             contentDescription = "Chat History"
                         )
                     }
+                    // ASR/TTS Testing button
+                    IconButton(onClick = onNavigateToAsrTtsTest) {
+                        Icon(
+                            imageVector = Icons.Default.Mic,
+                            contentDescription = "ASR/TTS Testing"
+                        )
+                    }
                     // Logout button
                     IconButton(onClick = onLogout) {
                         Icon(
@@ -230,9 +240,19 @@ fun ChatContent(
                     listeningState = listeningState,
                     vadState = vadState,
                     onMicClick = {
-                        // Only activate if waiting for wake word (not already listening or paused)
-                        if (listeningState == AsrListeningState.WAITING_FOR_WAKE_WORD) {
-                            chatViewModel.activateListening()
+                        // Toggle between listening and stopped states
+                        when (listeningState) {
+                            AsrListeningState.STOPPED, AsrListeningState.WAITING_FOR_WAKE_WORD -> {
+                                // Start listening
+                                chatViewModel.activateListening()
+                            }
+                            AsrListeningState.ACTIVELY_LISTENING, AsrListeningState.FOLLOW_UP_WINDOW -> {
+                                // Stop listening
+                                chatViewModel.stopListening()
+                            }
+                            AsrListeningState.PAUSED -> {
+                                // Do nothing when paused (user must unmute in settings)
+                            }
                         }
                     }
                 )
@@ -281,6 +301,7 @@ fun ListeningStateIndicator(
     
     val backgroundColor by animateColorAsState(
         targetValue = when (listeningState) {
+            AsrListeningState.STOPPED -> MaterialTheme.colorScheme.surface
             AsrListeningState.WAITING_FOR_WAKE_WORD -> MaterialTheme.colorScheme.surfaceVariant
             AsrListeningState.ACTIVELY_LISTENING -> MaterialTheme.colorScheme.primaryContainer
             AsrListeningState.FOLLOW_UP_WINDOW -> MaterialTheme.colorScheme.tertiaryContainer
@@ -291,6 +312,7 @@ fun ListeningStateIndicator(
     
     val iconColor by animateColorAsState(
         targetValue = when (listeningState) {
+            AsrListeningState.STOPPED -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
             AsrListeningState.WAITING_FOR_WAKE_WORD -> MaterialTheme.colorScheme.onSurfaceVariant
             AsrListeningState.ACTIVELY_LISTENING -> MaterialTheme.colorScheme.primary
             AsrListeningState.FOLLOW_UP_WINDOW -> MaterialTheme.colorScheme.tertiary
@@ -323,8 +345,9 @@ fun ListeningStateIndicator(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.Center
         ) {
-            // Microphone icon - clickable when waiting for wake word
-            val isClickable = listeningState == AsrListeningState.WAITING_FOR_WAKE_WORD && onMicClick != null
+            // Microphone icon - clickable to toggle listening on/off
+            // Clickable in STOPPED state (to start) and ACTIVELY_LISTENING/FOLLOW_UP_WINDOW (to stop)
+            val isClickable = onMicClick != null && listeningState != AsrListeningState.PAUSED
             Box(
                 modifier = Modifier
                     .size(Dp(48f))
@@ -342,9 +365,16 @@ fun ListeningStateIndicator(
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
-                    imageVector = if (listeningState == AsrListeningState.PAUSED)
-                        Icons.Default.MicOff else Icons.Default.Mic,
-                    contentDescription = if (isClickable) "Tap to start listening" else "Microphone status",
+                    imageVector = when (listeningState) {
+                        AsrListeningState.STOPPED -> Icons.Default.MicOff
+                        AsrListeningState.PAUSED -> Icons.Default.MicOff
+                        else -> Icons.Default.Mic
+                    },
+                    contentDescription = when (listeningState) {
+                        AsrListeningState.STOPPED -> "Tap to start listening"
+                        AsrListeningState.ACTIVELY_LISTENING, AsrListeningState.FOLLOW_UP_WINDOW -> "Tap to stop listening"
+                        else -> "Microphone status"
+                    },
                     tint = iconColor,
                     modifier = Modifier.size(Dp(28f))
                 )
@@ -365,6 +395,7 @@ fun ListeningStateIndicator(
             Column {
                 Text(
                     text = when (listeningState) {
+                        AsrListeningState.STOPPED -> "Tap mic to start"
                         AsrListeningState.WAITING_FOR_WAKE_WORD -> "Say \"Hei Robot\" or tap mic"
                         AsrListeningState.ACTIVELY_LISTENING -> "Listening..."
                         AsrListeningState.FOLLOW_UP_WINDOW -> "Ready for follow-up"
@@ -378,9 +409,10 @@ fun ListeningStateIndicator(
                 ) {
                     Text(
                         text = when (listeningState) {
+                            AsrListeningState.STOPPED -> "ASR is off - tap microphone to start"
                             AsrListeningState.WAITING_FOR_WAKE_WORD -> "Tap microphone to start listening"
-                            AsrListeningState.ACTIVELY_LISTENING -> "Speak your message now"
-                            AsrListeningState.FOLLOW_UP_WINDOW -> "Speak now or wait 5s for wake word mode"
+                            AsrListeningState.ACTIVELY_LISTENING -> "Speak your message now (tap to stop)"
+                            AsrListeningState.FOLLOW_UP_WINDOW -> "Speak now (tap to stop)"
                             AsrListeningState.PAUSED -> "Manually muted - toggle in settings"
                         },
                         style = MaterialTheme.typography.bodySmall,

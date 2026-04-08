@@ -21,6 +21,8 @@ import ee.taltech.sherpa_asr_tts.ui.chat.ChatScreen
 import ee.taltech.sherpa_asr_tts.ui.chat.ChatViewModel
 import ee.taltech.sherpa_asr_tts.ui.history.ChatHistoryScreen
 import ee.taltech.sherpa_asr_tts.ui.memory.MemoryScreen
+import ee.taltech.sherpa_asr_tts.ui.testing.AsrTtsTestScreen
+import ee.taltech.sherpa_asr_tts.ui.testing.AsrTtsTestViewModel
 import ee.taltech.sherpa_asr_tts.ui.theme.SherpaasrttsTheme
 import kotlinx.coroutines.GlobalScope
 
@@ -99,7 +101,7 @@ class MainActivity : ComponentActivity() {
                 
                 AppNavigation(
                     authViewModel = authViewModel,
-                    chatContent = { onNavigateToHistory, onNavigateToMemory, onLogout ->
+                    chatContent = { onNavigateToHistory, onNavigateToMemory, onNavigateToAsrTtsTest, onLogout ->
                         val user = currentUser
                         if (user != null) {
                             val chatVm = getOrCreateChatViewModel(user.id)
@@ -108,6 +110,7 @@ class MainActivity : ComponentActivity() {
                                 currentUser = user,
                                 onNavigateToHistory = onNavigateToHistory,
                                 onNavigateToMemory = onNavigateToMemory,
+                                onNavigateToAsrTtsTest = onNavigateToAsrTtsTest,
                                 onLogout = {
                                     clearChatViewModel()
                                     onLogout()
@@ -131,6 +134,16 @@ class MainActivity : ComponentActivity() {
                     },
                     memoryContent = { onNavigateBack ->
                         MemoryScreen(
+                            onNavigateBack = onNavigateBack
+                        )
+                    },
+                    asrTtsTestContent = { onNavigateBack ->
+                        AsrTtsTestScreen(
+                            viewModel = AsrTtsTestViewModel(
+                                context = applicationContext,
+                                externalScope = GlobalScope,
+                                hasAudioPermission = hasAudioPermission.value
+                            ),
                             onNavigateBack = onNavigateBack
                         )
                     }
