@@ -31,7 +31,7 @@ class SimpleVad(
     private val energyThreshold: Float = 0.01f,      // RMS energy threshold
     private val zeroCrossingThreshold: Float = 0.1f, // Zero crossing rate threshold
     private val speechStartFrames: Int = 3,          // Frames of speech to trigger start
-    private val speechEndFrames: Int = 15,           // Frames of silence to trigger end
+    private val speechEndFrames: Int = 8,           // Frames of silence to trigger end
     private val adaptiveThreshold: Boolean = true    // Adapt threshold to noise floor
 ) {
     companion object {
@@ -46,10 +46,10 @@ class SimpleVad(
         )
         
         fun createSensitive(): SimpleVad = SimpleVad(
-            energyThreshold = 0.005f,
-            zeroCrossingThreshold = 0.08f,
+            energyThreshold = 0.003f,      // Lower threshold for quieter speech
+            zeroCrossingThreshold = 0.12f, // Higher ZCR threshold (speech can have higher ZCR)
             speechStartFrames = 2,
-            speechEndFrames = 10
+            speechEndFrames = 8            // Faster end detection
         )
         
         fun createStrict(): SimpleVad = SimpleVad(
@@ -57,6 +57,18 @@ class SimpleVad(
             zeroCrossingThreshold = 0.15f,
             speechStartFrames = 4,
             speechEndFrames = 20
+        )
+        
+        /**
+         * Ultra-sensitive preset for challenging environments like Temi robot
+         * with external microphones that may have lower gain
+         */
+        fun createUltraSensitive(): SimpleVad = SimpleVad(
+            energyThreshold = 0.002f,      // Very low threshold
+            zeroCrossingThreshold = 0.15f, // More permissive ZCR
+            speechStartFrames = 1,         // Trigger on first speech frame
+            speechEndFrames = 12,          // Moderate end delay
+            adaptiveThreshold = true       // Enable adaptive threshold
         )
     }
     

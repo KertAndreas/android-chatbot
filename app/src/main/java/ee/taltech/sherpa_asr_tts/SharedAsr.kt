@@ -5,7 +5,13 @@ import android.content.Context
 import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaRecorder
+import android.media.audiofx.AutomaticGainControl
+import android.media.audiofx.NoiseSuppressor
 import android.util.Log
+import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.sqrt
 import com.k2fsa.sherpa.onnx.EndpointConfig
 import com.k2fsa.sherpa.onnx.FeatureConfig
 import com.k2fsa.sherpa.onnx.OnlineModelConfig
@@ -20,6 +26,9 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.shareIn
+import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 
 enum class AsrListeningState {
     WAITING_FOR_WAKE_WORD,
@@ -43,7 +52,9 @@ class SharedAsr(
 
     private val sampleRateInHz = 16000
     private var audioRecord: AudioRecord? = null
-    private val audioSource = MediaRecorder.AudioSource.MIC
+    // Use VOICE_RECOGNITION for better speech capture with external mics
+    // It applies less processing than MIC and is optimized for speech
+    private val audioSource = MediaRecorder.AudioSource.VOICE_RECOGNITION
     private val channelConfig = AudioFormat.CHANNEL_IN_MONO
 
     // Note: We don't use AudioFormat.ENCODING_PCM_FLOAT
@@ -54,6 +65,23 @@ class SharedAsr(
     private var isPaused: Boolean = false
     private var isManuallyMuted: Boolean = false
     private var isTtsPaused: Boolean = false  // Separate flag for TTS pause (doesn't affect UI state)
+    
+    // Audio effects for better capture quality
+    private var noiseSuppressor: NoiseSuppressor? = null
+    private var automaticGainControl: AutomaticGainControl? = null
+    
+    // Audio preprocessing settings
+    private var enableSoftwareAgc: Boolean = true
+    private var targetRmsLevel: Float = 0.15f  // Target RMS level for normalization
+    private var agcAttackTime: Float = 0.01f   // Fast attack for speech
+    private var agcReleaseTime: Float = 0.1f   // Slower release
+    private var currentGain: Float = 1.0f
+    private val maxGain: Float = 10.0f         // Maximum gain to apply
+    private val minGain: Float = 0.5f          // Minimum gain
+    
+    // Audio level monitoring
+    private val _audioLevel = MutableStateFlow(0f)
+    val audioLevel: StateFlow<Float> = _audioLevel.asStateFlow()
     
     // Voice Activity Detection (using simple energy-based VAD)
     private var simpleVad: SimpleVad? = null
@@ -71,6 +99,17 @@ class SharedAsr(
     // Follow-up window timing
     private var followUpWindowStartTime: Long = 0
     private val followUpWindowDurationMs: Long = 5000 // 5 seconds
+    
+    // Performance monitoring for slow hardware
+    private val _processingLatency = MutableStateFlow(0L)
+    val processingLatency: StateFlow<Long> = _processingLatency.asStateFlow()
+    private var lastProcessingTime = AtomicLong(0)
+    private var droppedFrames = AtomicLong(0)
+    
+    // Audio buffer queue for handling slow processing
+    private val audioQueue = ConcurrentLinkedQueue<FloatArray>()
+    private val maxQueueSize = 10  // Max ~1 second of audio at 100ms chunks
+    private val isProcessingBehind = AtomicBoolean(false)
 
     init {
         initModel()
@@ -79,19 +118,88 @@ class SharedAsr(
     
     /**
      * Initialize Voice Activity Detection
+     * Using ultra-sensitive settings for Temi robot environment with external mic
      */
     private fun initVad() {
         if (vadEnabled) {
             try {
-                // Use simple energy-based VAD (no JNI required)
-                simpleVad = SimpleVad.createDefault()
-                Log.i(TAG, "Simple VAD initialized successfully")
+                // Use ultra-sensitive VAD for Temi robot with external mic
+                // This preset has very low thresholds to detect quieter speech
+                simpleVad = SimpleVad.createUltraSensitive()
+                Log.i(TAG, "Simple VAD initialized with ultra-sensitive settings for Temi")
             } catch (e: Exception) {
                 Log.e(TAG, "Failed to initialize VAD: ${e.message}", e)
                 simpleVad = null
                 vadEnabled = false
             }
         }
+    }
+    
+    /**
+     * Apply software automatic gain control to normalize audio levels
+     * This helps when the mic input is too quiet or varies in volume
+     */
+    private fun applyAgc(samples: FloatArray): FloatArray {
+        if (!enableSoftwareAgc) return samples
+        
+        // Calculate current RMS level
+        var sumSquares = 0.0
+        for (sample in samples) {
+            sumSquares += sample * sample
+        }
+        val rms = sqrt(sumSquares / samples.size).toFloat()
+        
+        // Update audio level for monitoring
+        _audioLevel.value = rms
+        
+        // Skip AGC if signal is too quiet (likely noise)
+        if (rms < 0.001f) return samples
+        
+        // Calculate desired gain
+        val desiredGain = targetRmsLevel / rms
+        
+        // Smooth gain changes to avoid artifacts
+        val alpha = if (desiredGain > currentGain) agcAttackTime else agcReleaseTime
+        currentGain = currentGain + alpha * (desiredGain - currentGain)
+        
+        // Clamp gain to reasonable range
+        currentGain = max(minGain, min(maxGain, currentGain))
+        
+        // Apply gain with soft clipping to prevent distortion
+        return FloatArray(samples.size) { i ->
+            val amplified = samples[i] * currentGain
+            // Soft clipping using tanh-like function
+            when {
+                amplified > 0.9f -> 0.9f + 0.1f * (1f - 1f / (1f + (amplified - 0.9f) * 10f))
+                amplified < -0.9f -> -0.9f - 0.1f * (1f - 1f / (1f - (amplified + 0.9f) * 10f))
+                else -> amplified
+            }
+        }
+    }
+    
+    /**
+     * Apply a simple noise gate to reduce background noise
+     * Samples below threshold are attenuated
+     */
+    private fun applyNoiseGate(samples: FloatArray, threshold: Float = 0.005f): FloatArray {
+        return FloatArray(samples.size) { i ->
+            val sample = samples[i]
+            if (abs(sample) < threshold) {
+                sample * 0.1f  // Attenuate noise
+            } else {
+                sample
+            }
+        }
+    }
+    
+    /**
+     * Preprocess audio samples for better ASR performance
+     */
+    private fun preprocessAudio(samples: FloatArray): FloatArray {
+        // Apply noise gate first
+        val gated = applyNoiseGate(samples)
+        // Then apply AGC
+        return applyAgc(gated)
     }
 
     private val _textUpdates = callbackFlow<String>
@@ -112,7 +220,9 @@ class SharedAsr(
         audioRecord!!.startRecording()
 
         val stream = recognizer.createStream()
-        val interval = 0.1 // i.e., 100 ms
+        // Use larger interval (200ms) for slow hardware to reduce CPU load
+        // This gives more time for processing between audio reads
+        val interval = 0.2// 200 ms chunks for slow hardware
         val bufferSize = (interval * sampleRateInHz).toInt() // in samples
         val buffer = ShortArray(bufferSize)
 
@@ -121,9 +231,13 @@ class SharedAsr(
         // Track VAD-based speech detection for smarter endpoint handling
         var vadSpeechStarted = false
         var vadSilenceFrames = 0
-        val vadSilenceThreshold = 15 // ~1.5 seconds of silence after VAD detects speech end
+        val vadSilenceThreshold = 8 // ~1.6 seconds of silence at 200ms intervals
+        
+        // Performance tracking
+        var frameCount = 0L
+        var totalProcessingTime = 0L
 
-        // what coroutine scope to use here?
+        // Main audio processing loop
         while (true) {
             if (isPaused) {
                 // Skip processing when paused to prevent feedback loops
@@ -132,6 +246,8 @@ class SharedAsr(
                     _listeningState.value = AsrListeningState.PAUSED
                 }
                 // During TTS pause, keep the current state (WAITING_FOR_WAKE_WORD)
+                // Clear any queued audio to prevent stale data
+                audioQueue.clear()
                 try {
                     Thread.sleep(50) // Sleep briefly to avoid busy waiting
                 } catch (e: InterruptedException) {
@@ -140,16 +256,27 @@ class SharedAsr(
                 continue
             }
 
+            val frameStartTime = System.currentTimeMillis()
+            
             val ret = audioRecord?.read(buffer, 0, buffer.size)
             // Check if recording is active and we have data
             if (ret != null && ret > 0) {
-                val samples = FloatArray(ret) { buffer[it] / 32768.0f }
+                // Convert to float and apply lightweight preprocessing
+                // Skip heavy preprocessing if we're falling behind
+                val rawSamples = FloatArray(ret) { buffer[it] / 32768.0f }
+                val samples = if (isProcessingBehind.get()) {
+                    // Skip preprocessing when behind to catch up
+                    rawSamples
+                } else {
+                    preprocessAudio(rawSamples)
+                }
                 
                 // Process through VAD if enabled
                 var shouldProcessAsr = true
                 var vadDetectedSpeech = false
                 
                 if (vadEnabled && simpleVad != null) {
+                    // Use preprocessed samples for VAD too
                     val vadResult = simpleVad!!.processAudio(samples)
                     _vadState.value = vadResult.state
                     vadDetectedSpeech = vadResult.isSpeechDetected
@@ -189,26 +316,63 @@ class SharedAsr(
                 
                 // Skip ASR processing if VAD says no speech (and we're in wake word mode)
                 if (!shouldProcessAsr) {
+                    // Track frame processing time even when skipping
+                    val frameEndTime = System.currentTimeMillis()
+                    val frameTime = frameEndTime - frameStartTime
+                    _processingLatency.value = frameTime
                     continue
                 }
                 
+                // Feed audio to ASR
                 stream.acceptWaveform(samples, sampleRate = sampleRateInHz)
-                while (recognizer.isReady(stream)) {
+                
+                // Decode with timing - limit decode iterations on slow hardware
+                val decodeStartTime = System.currentTimeMillis()
+                var decodeIterations = 0
+                val maxDecodeIterations = 5  // Limit iterations to prevent blocking
+                
+                while (recognizer.isReady(stream) && decodeIterations < maxDecodeIterations) {
                     recognizer.decode(stream)
+                    decodeIterations++
                 }
+                
+                val decodeTime = System.currentTimeMillis() - decodeStartTime
+                
+                // Track if we're falling behind (decode takes longer than audio chunk)
+                val expectedFrameTime = (interval * 1000).toLong()  // in ms
+                if (decodeTime > expectedFrameTime) {
+                    isProcessingBehind.set(true)
+                    droppedFrames.incrementAndGet()
+                    if (droppedFrames.get() % 10 == 0L) {
+                        Log.w(TAG, "ASR falling behind: decode took ${decodeTime}ms for ${expectedFrameTime}ms of audio. Dropped frames: ${droppedFrames.get()}")
+                    }
+                } else {
+                    isProcessingBehind.set(false)
+                }
+                
                 val isEndpoint = recognizer.isEndpoint(stream)
                 var text = recognizer.getResult(stream).text.trim()
 
                 // For streaming performer, we need to manually add some
                 // paddings so that it has enough right context to
                 // recognize the last word of this segment
-                if (isEndpoint && recognizer.config.modelConfig.paraformer.encoder.isNotBlank()) {
+                // Skip this on slow hardware to reduce latency
+                if (isEndpoint && !isProcessingBehind.get() &&
+                    recognizer.config.modelConfig.paraformer.encoder.isNotBlank()) {
                     val tailPaddings = FloatArray((0.8 * sampleRateInHz).toInt())
                     stream.acceptWaveform(tailPaddings, sampleRate = sampleRateInHz)
                     while (recognizer.isReady(stream)) {
                         recognizer.decode(stream)
                     }
                     text = recognizer.getResult(stream).text.trim()
+                }
+                
+                // Update performance metrics
+                frameCount++
+                totalProcessingTime += decodeTime
+                if (frameCount % 50 == 0L) {
+                    val avgTime = totalProcessingTime / frameCount
+                    Log.d(TAG, "ASR performance: avg decode time ${avgTime}ms, dropped frames: ${droppedFrames.get()}")
                 }
 
                 // Check for wake word if in wake word mode
@@ -303,8 +467,9 @@ class SharedAsr(
 
         // runs when flow has no more subscribers
         awaitClose {
-            audioRecord!!.stop()
-            audioRecord!!.release()
+            releaseAudioEffects()
+            audioRecord?.stop()
+            audioRecord?.release()
             audioRecord = null
         }
     }.shareIn(
@@ -443,15 +608,58 @@ class SharedAsr(
     
     /**
      * Set VAD sensitivity preset
-     * @param preset One of "default", "sensitive", or "strict"
+     * @param preset One of "default", "sensitive", "ultra_sensitive", or "strict"
      */
     fun setVadPreset(preset: String) {
         simpleVad = when (preset) {
             "sensitive" -> SimpleVad.createSensitive()
+            "ultra_sensitive", "temi" -> SimpleVad.createUltraSensitive()
             "strict" -> SimpleVad.createStrict()
             else -> SimpleVad.createDefault()
         }
         Log.i(TAG, "VAD preset changed to: $preset")
+    }
+    
+    /**
+     * Get current audio level (RMS) for debugging/monitoring
+     */
+    fun getAudioLevel(): Float = _audioLevel.value
+    
+    /**
+     * Enable or disable software AGC
+     */
+    fun setSoftwareAgcEnabled(enabled: Boolean) {
+        enableSoftwareAgc = enabled
+        Log.i(TAG, "Software AGC enabled: $enabled")
+    }
+    
+    /**
+     * Get performance statistics for debugging
+     */
+    fun getPerformanceStats(): Map<String, Any> {
+        return mapOf(
+            "processingLatencyMs" to _processingLatency.value,
+            "droppedFrames" to droppedFrames.get(),
+            "isProcessingBehind" to isProcessingBehind.get(),
+            "audioLevel" to _audioLevel.value
+        )
+    }
+    
+    /**
+     * Reset performance counters
+     */
+    fun resetPerformanceStats() {
+        droppedFrames.set(0)
+        isProcessingBehind.set(false)
+    }
+    
+    /**
+     * Set target RMS level for AGC
+     * Higher values = louder normalized output
+     */
+    fun setAgcTargetLevel(level: Float) {
+        targetRmsLevel = level.coerceIn(0.05f, 0.5f)
+        Log.i(TAG, "AGC target level set to: $targetRmsLevel")
     }
     
     private fun containsWakeWord(text: String): Boolean {
@@ -462,6 +670,8 @@ class SharedAsr(
     }
 
     private fun initModel() {
+        // Use greedy_search for faster decoding on slow hardware like Temi
+        // greedy_search is ~2x faster than modified_beam_search with minimal accuracy loss
         var config = OnlineRecognizerConfig(
             featConfig = FeatureConfig.getFeatureConfig(
                 sampleRate = sampleRateInHz,
@@ -471,7 +681,11 @@ class SharedAsr(
             // lmConfig = getOnlineLMConfig(type = type),
             endpointConfig = EndpointConfig.getEndpointConfig(),
             enableEndpoint = true,
-            decodingMethod = "modified_beam_search",
+            // greedy_search is faster than modified_beam_search
+            // Use this for slow hardware to reduce CPU load
+            decodingMethod = "greedy_search",
+            // Reduce max active paths for beam search (if used)
+            maxActivePaths = 2,
         )
 
         recognizer = OnlineRecognizer(
@@ -494,12 +708,16 @@ class SharedAsr(
             return false
         }
 
+        // Use a larger buffer (4x minimum) to prevent audio dropouts on slower hardware
+        // This is especially important for Temi robot with limited processing power
+        val bufferSize = numBytes * 4
+        
         audioRecord = AudioRecord(
             audioSource,
             sampleRateInHz,
             channelConfig,
             audioFormat,
-            numBytes * 2 // a sample has two bytes as we are using 16-bit PCM
+            bufferSize
         )
         
         if (audioRecord?.state != AudioRecord.STATE_INITIALIZED) {
@@ -509,6 +727,58 @@ class SharedAsr(
             return false
         }
         
+        // Try to enable hardware audio effects for better quality
+        initAudioEffects()
+        
+        Log.i(TAG, "Microphone initialized with buffer size: $bufferSize bytes")
         return true
+    }
+    
+    /**
+     * Initialize hardware audio effects (noise suppression and AGC)
+     * These are optional and may not be available on all devices
+     */
+    private fun initAudioEffects() {
+        val audioSessionId = audioRecord?.audioSessionId ?: return
+        
+        // Try to enable hardware noise suppression
+        if (NoiseSuppressor.isAvailable()) {
+            try {
+                noiseSuppressor = NoiseSuppressor.create(audioSessionId)
+                noiseSuppressor?.enabled = true
+                Log.i(TAG, "Hardware NoiseSuppressor enabled")
+            } catch (e: Exception) {
+                Log.w(TAG, "Failed to enable NoiseSuppressor: ${e.message}")
+                noiseSuppressor = null
+            }
+        } else {
+            Log.i(TAG, "Hardware NoiseSuppressor not available")
+        }
+        
+        // Try to enable hardware automatic gain control
+        if (AutomaticGainControl.isAvailable()) {
+            try {
+                automaticGainControl = AutomaticGainControl.create(audioSessionId)
+                automaticGainControl?.enabled = true
+                // If hardware AGC is available, we can reduce software AGC intensity
+                enableSoftwareAgc = true  // Keep software AGC as backup/supplement
+                Log.i(TAG, "Hardware AutomaticGainControl enabled")
+            } catch (e: Exception) {
+                Log.w(TAG, "Failed to enable AutomaticGainControl: ${e.message}")
+                automaticGainControl = null
+            }
+        } else {
+            Log.i(TAG, "Hardware AutomaticGainControl not available, using software AGC")
+        }
+    }
+    
+    /**
+     * Release audio effects when done
+     */
+    private fun releaseAudioEffects() {
+        noiseSuppressor?.release()
+        noiseSuppressor = null
+        automaticGainControl?.release()
+        automaticGainControl = null
     }
 }
