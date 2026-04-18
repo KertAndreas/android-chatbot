@@ -37,8 +37,6 @@ import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MicOff
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.Stop
-import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -76,6 +74,7 @@ import androidx.compose.ui.unit.dp
 import com.google.accompanist.permissions.ExperimentalPermissionsApi
 import com.google.accompanist.permissions.rememberMultiplePermissionsState
 import ee.taltech.sherpa_asr_tts.AsrListeningState
+import ee.taltech.sherpa_asr_tts.VadState
 import ee.taltech.sherpa_asr_tts.data.models.ChatMessage
 import ee.taltech.sherpa_asr_tts.data.models.User
 import ee.taltech.sherpa_asr_tts.utils.MemoryInfo
@@ -95,6 +94,7 @@ fun ChatScreen(
     currentUser: User?,
     onNavigateToHistory: () -> Unit,
     onNavigateToMemory: () -> Unit,
+    onNavigateToAsrTtsTest: () -> Unit,
     onLogout: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -110,6 +110,7 @@ fun ChatScreen(
             currentUser = currentUser,
             onNavigateToHistory = onNavigateToHistory,
             onNavigateToMemory = onNavigateToMemory,
+            onNavigateToAsrTtsTest = onNavigateToAsrTtsTest,
             onLogout = onLogout,
             modifier = modifier
         )
@@ -137,6 +138,7 @@ fun ChatContent(
     currentUser: User?,
     onNavigateToHistory: () -> Unit,
     onNavigateToMemory: () -> Unit,
+    onNavigateToAsrTtsTest: () -> Unit,
     onLogout: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -153,6 +155,7 @@ fun ChatContent(
     val currentSession by chatViewModel.currentSession.collectAsState()
     val isLoadingSession by chatViewModel.isLoadingSession.collectAsState()
     val listeningState by chatViewModel.getListeningState().collectAsState()
+    val vadState by chatViewModel.getVadState().collectAsState()
 
     Scaffold(
         modifier = modifier.fillMaxSize(),
@@ -187,6 +190,13 @@ fun ChatContent(
                         Icon(
                             imageVector = Icons.Default.History,
                             contentDescription = "Chat History"
+                        )
+                    }
+                    // ASR/TTS Testing button
+                    IconButton(onClick = onNavigateToAsrTtsTest) {
+                        Icon(
+                            imageVector = Icons.Default.Mic,
+                            contentDescription = "ASR/TTS Testing"
                         )
                     }
                     // Logout button
@@ -225,18 +235,25 @@ fun ChatContent(
                     ),
                 horizontalAlignment = Alignment.Start
             ) {
-                // Listening state indicator
+                // Listening state indicator with VAD visualization
                 ListeningStateIndicator(
                     listeningState = listeningState,
+                    vadState = vadState,
                     onMicClick = {
-                        // Only activate if waiting for wake word (not already listening or paused)
-                        if (listeningState == AsrListeningState.WAITING_FOR_WAKE_WORD) {
-                            chatViewModel.activateListening()
+                        // Toggle between listening and stopped states
+                        when (listeningState) {
+                            AsrListeningState.STOPPED, AsrListeningState.WAITING_FOR_WAKE_WORD -> {
+                                // Start listening
+                                chatViewModel.activateListening()
+                            }
+                            AsrListeningState.ACTIVELY_LISTENING, AsrListeningState.FOLLOW_UP_WINDOW -> {
+                                // Stop listening
+                                chatViewModel.stopListening()
+                            }
+                            AsrListeningState.PAUSED -> {
+                                // Do nothing when paused (user must unmute in settings)
+                            }
                         }
-                    },
-                    onStopClick = {
-                        // Stop TTS playback when user clicks stop button
-                        chatViewModel.stopTts()
                     }
                 )
                 
@@ -256,9 +273,9 @@ fun ChatContent(
 @Composable
 fun ListeningStateIndicator(
     listeningState: AsrListeningState,
+    vadState: VadState = VadState.SILENCE,
     modifier: Modifier = Modifier,
-    onMicClick: (() -> Unit)? = null,
-    onStopClick: (() -> Unit)? = null
+    onMicClick: (() -> Unit)? = null
 ) {
     val infiniteTransition = rememberInfiniteTransition(label = "listening")
     val pulseScale by infiniteTransition.animateFloat(
@@ -271,12 +288,23 @@ fun ListeningStateIndicator(
         label = "pulse"
     )
     
+    // VAD indicator animation - faster pulse when speech detected
+    val vadPulseScale by infiniteTransition.animateFloat(
+        initialValue = 1f,
+        targetValue = 1.3f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(300),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "vadPulse"
+    )
+
     val backgroundColor by animateColorAsState(
         targetValue = when (listeningState) {
+            AsrListeningState.STOPPED -> MaterialTheme.colorScheme.surface
             AsrListeningState.WAITING_FOR_WAKE_WORD -> MaterialTheme.colorScheme.surfaceVariant
             AsrListeningState.ACTIVELY_LISTENING -> MaterialTheme.colorScheme.primaryContainer
             AsrListeningState.FOLLOW_UP_WINDOW -> MaterialTheme.colorScheme.tertiaryContainer
-            AsrListeningState.SPEAKING -> MaterialTheme.colorScheme.secondaryContainer
             AsrListeningState.PAUSED -> MaterialTheme.colorScheme.errorContainer
         },
         label = "bgColor"
@@ -284,15 +312,26 @@ fun ListeningStateIndicator(
     
     val iconColor by animateColorAsState(
         targetValue = when (listeningState) {
+            AsrListeningState.STOPPED -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
             AsrListeningState.WAITING_FOR_WAKE_WORD -> MaterialTheme.colorScheme.onSurfaceVariant
             AsrListeningState.ACTIVELY_LISTENING -> MaterialTheme.colorScheme.primary
             AsrListeningState.FOLLOW_UP_WINDOW -> MaterialTheme.colorScheme.tertiary
-            AsrListeningState.SPEAKING -> MaterialTheme.colorScheme.secondary
             AsrListeningState.PAUSED -> MaterialTheme.colorScheme.error
         },
         label = "iconColor"
     )
     
+    // VAD indicator color - green when speech detected
+    val vadIndicatorColor by animateColorAsState(
+        targetValue = when (vadState) {
+            VadState.SILENCE -> Color.Gray.copy(alpha = 0.3f)
+            VadState.SPEECH_START -> Color(0xFF4CAF50)  // Green
+            VadState.SPEECH -> Color(0xFF4CAF50)  // Green
+            VadState.SPEECH_END -> Color(0xFFFFC107)  // Amber
+        },
+        label = "vadColor"
+    )
+
     Card(
         modifier = modifier
             .fillMaxWidth()
@@ -306,86 +345,93 @@ fun ListeningStateIndicator(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.Center
         ) {
-            // Icon selection based on state
-            val isMicClickable = listeningState == AsrListeningState.WAITING_FOR_WAKE_WORD && onMicClick != null
-            val isStopClickable = listeningState == AsrListeningState.SPEAKING && onStopClick != null
-            
+            // Microphone icon - clickable to toggle listening on/off
+            // Clickable in STOPPED state (to start) and ACTIVELY_LISTENING/FOLLOW_UP_WINDOW (to stop)
+            val isClickable = onMicClick != null && listeningState != AsrListeningState.PAUSED
             Box(
                 modifier = Modifier
                     .size(Dp(48f))
                     .scale(if (listeningState == AsrListeningState.ACTIVELY_LISTENING ||
-                               listeningState == AsrListeningState.FOLLOW_UP_WINDOW ||
-                               listeningState == AsrListeningState.SPEAKING) pulseScale else 1f)
+                               listeningState == AsrListeningState.FOLLOW_UP_WINDOW) pulseScale else 1f)
                     .clip(CircleShape)
                     .background(iconColor.copy(alpha = 0.2f), CircleShape)
                     .then(
-                        when {
-                            isMicClickable -> Modifier.clickable { onMicClick?.invoke() }
-                            isStopClickable -> Modifier.clickable { onStopClick?.invoke() }
-                            else -> Modifier
+                        if (isClickable) {
+                            Modifier.clickable { onMicClick?.invoke() }
+                        } else {
+                            Modifier
                         }
                     ),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
                     imageVector = when (listeningState) {
+                        AsrListeningState.STOPPED -> Icons.Default.MicOff
                         AsrListeningState.PAUSED -> Icons.Default.MicOff
-                        AsrListeningState.SPEAKING -> Icons.Default.VolumeUp
                         else -> Icons.Default.Mic
                     },
-                    contentDescription = when {
-                        isMicClickable -> "Tap to start listening"
-                        isStopClickable -> "Tap to stop speaking"
-                        else -> "Status indicator"
+                    contentDescription = when (listeningState) {
+                        AsrListeningState.STOPPED -> "Tap to start listening"
+                        AsrListeningState.ACTIVELY_LISTENING, AsrListeningState.FOLLOW_UP_WINDOW -> "Tap to stop listening"
+                        else -> "Microphone status"
                     },
                     tint = iconColor,
                     modifier = Modifier.size(Dp(28f))
                 )
             }
             
-            Spacer(modifier = Modifier.width(Dp(16f)))
+            // VAD indicator dot - shows voice activity
+            Spacer(modifier = Modifier.width(Dp(8f)))
+            Box(
+                modifier = Modifier
+                    .size(Dp(12f))
+                    .scale(if (vadState == VadState.SPEECH || vadState == VadState.SPEECH_START) vadPulseScale else 1f)
+                    .clip(CircleShape)
+                    .background(vadIndicatorColor, CircleShape)
+            )
+
+            Spacer(modifier = Modifier.width(Dp(12f)))
             
-            Column(modifier = Modifier.weight(1f)) {
+            Column {
                 Text(
                     text = when (listeningState) {
+                        AsrListeningState.STOPPED -> "Tap mic to start"
                         AsrListeningState.WAITING_FOR_WAKE_WORD -> "Say \"Hei Robot\" or tap mic"
                         AsrListeningState.ACTIVELY_LISTENING -> "Listening..."
                         AsrListeningState.FOLLOW_UP_WINDOW -> "Ready for follow-up"
-                        AsrListeningState.SPEAKING -> "Speaking..."
                         AsrListeningState.PAUSED -> "Microphone muted"
                     },
                     style = MaterialTheme.typography.titleMedium,
                     color = iconColor
                 )
-                Text(
-                    text = when (listeningState) {
-                        AsrListeningState.WAITING_FOR_WAKE_WORD -> "Tap microphone to start listening"
-                        AsrListeningState.ACTIVELY_LISTENING -> "Speak your message now"
-                        AsrListeningState.FOLLOW_UP_WINDOW -> "Speak now or wait 5s for wake word mode"
-                        AsrListeningState.SPEAKING -> "Tap stop button to interrupt"
-                        AsrListeningState.PAUSED -> "Manually muted - toggle in settings"
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = iconColor.copy(alpha = 0.7f)
-                )
-            }
-            
-            // Stop button - visible only when speaking
-            if (listeningState == AsrListeningState.SPEAKING && onStopClick != null) {
-                Box(
-                    modifier = Modifier
-                        .size(Dp(40f))
-                        .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.error, CircleShape)
-                        .clickable { onStopClick.invoke() },
-                    contentAlignment = Alignment.Center
+                Row(
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(
-                        imageVector = Icons.Default.Stop,
-                        contentDescription = "Stop speaking",
-                        tint = MaterialTheme.colorScheme.onError,
-                        modifier = Modifier.size(Dp(24f))
+                    Text(
+                        text = when (listeningState) {
+                            AsrListeningState.STOPPED -> "ASR is off - tap microphone to start"
+                            AsrListeningState.WAITING_FOR_WAKE_WORD -> "Tap microphone to start listening"
+                            AsrListeningState.ACTIVELY_LISTENING -> "Speak your message now (tap to stop)"
+                            AsrListeningState.FOLLOW_UP_WINDOW -> "Speak now (tap to stop)"
+                            AsrListeningState.PAUSED -> "Manually muted - toggle in settings"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = iconColor.copy(alpha = 0.7f)
                     )
+                    // VAD status text
+                    if (listeningState != AsrListeningState.PAUSED) {
+                        Spacer(modifier = Modifier.width(Dp(8f)))
+                        Text(
+                            text = when (vadState) {
+                                VadState.SILENCE -> "• Silence"
+                                VadState.SPEECH_START -> "• Speech ▶"
+                                VadState.SPEECH -> "• Speaking"
+                                VadState.SPEECH_END -> "• Speech ■"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = vadIndicatorColor
+                        )
+                    }
                 }
             }
         }

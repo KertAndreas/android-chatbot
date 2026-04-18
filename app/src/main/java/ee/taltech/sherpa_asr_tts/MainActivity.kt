@@ -21,6 +21,8 @@ import ee.taltech.sherpa_asr_tts.ui.chat.ChatScreen
 import ee.taltech.sherpa_asr_tts.ui.chat.ChatViewModel
 import ee.taltech.sherpa_asr_tts.ui.history.ChatHistoryScreen
 import ee.taltech.sherpa_asr_tts.ui.memory.MemoryScreen
+import ee.taltech.sherpa_asr_tts.ui.testing.AsrTtsTestScreen
+import ee.taltech.sherpa_asr_tts.ui.testing.AsrTtsTestViewModel
 import ee.taltech.sherpa_asr_tts.ui.theme.SherpaasrttsTheme
 import kotlinx.coroutines.GlobalScope
 
@@ -29,21 +31,20 @@ class MainActivity : ComponentActivity() {
     companion object {
         val TAG = this::class.java.declaringClass!!.simpleName
     }
-
+    
     private val hasAudioPermission = mutableStateOf(false)
 
-    private val requestPermissionLauncher =
-        registerForActivityResult(
-            ActivityResultContracts.RequestPermission()
-        ) { isGranted: Boolean ->
-            hasAudioPermission.value = isGranted
-            if (isGranted) {
-                Log.i(TAG, "RECORD_AUDIO permission granted")
-            } else {
-                Log.e(TAG, "RECORD_AUDIO permission denied")
-            }
+    private val requestPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { isGranted: Boolean ->
+        hasAudioPermission.value = isGranted
+        if (isGranted) {
+            Log.i(TAG, "RECORD_AUDIO permission granted")
+        } else {
+            Log.e(TAG, "RECORD_AUDIO permission denied")
         }
-    
+    }
+
     private val authViewModel by viewModels<AuthViewModel>(
         factoryProducer = {
             object : ViewModelProvider.Factory {
@@ -90,14 +91,17 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+
+        // Check and request audio permission
         checkAndRequestAudioPermission()
+
         setContent {
             SherpaasrttsTheme {
                 val currentUser by authViewModel.currentUser.collectAsState()
                 
                 AppNavigation(
                     authViewModel = authViewModel,
-                    chatContent = { onNavigateToHistory, onNavigateToMemory, onLogout ->
+                    chatContent = { onNavigateToHistory, onNavigateToMemory, onNavigateToAsrTtsTest, onLogout ->
                         val user = currentUser
                         if (user != null) {
                             val chatVm = getOrCreateChatViewModel(user.id)
@@ -106,6 +110,7 @@ class MainActivity : ComponentActivity() {
                                 currentUser = user,
                                 onNavigateToHistory = onNavigateToHistory,
                                 onNavigateToMemory = onNavigateToMemory,
+                                onNavigateToAsrTtsTest = onNavigateToAsrTtsTest,
                                 onLogout = {
                                     clearChatViewModel()
                                     onLogout()
@@ -131,6 +136,16 @@ class MainActivity : ComponentActivity() {
                         MemoryScreen(
                             onNavigateBack = onNavigateBack
                         )
+                    },
+                    asrTtsTestContent = { onNavigateBack ->
+                        AsrTtsTestScreen(
+                            viewModel = AsrTtsTestViewModel(
+                                context = applicationContext,
+                                externalScope = GlobalScope,
+                                hasAudioPermission = hasAudioPermission.value
+                            ),
+                            onNavigateBack = onNavigateBack
+                        )
                     }
                 )
             }
@@ -146,11 +161,13 @@ class MainActivity : ComponentActivity() {
                 hasAudioPermission.value = true
                 Log.i(TAG, "RECORD_AUDIO permission already granted")
             }
-                shouldShowRequestPermissionRationale(Manifest.permission.RECORD_AUDIO) -> {
+            shouldShowRequestPermissionRationale(Manifest.permission.RECORD_AUDIO) -> {
+                // Show rationale if needed, then request
                 Log.i(TAG, "Showing permission rationale")
                 requestPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
             }
             else -> {
+                // Request the permission
                 Log.i(TAG, "Requesting RECORD_AUDIO permission")
                 requestPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
             }

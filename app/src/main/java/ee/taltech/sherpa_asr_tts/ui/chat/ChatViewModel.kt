@@ -6,6 +6,7 @@ import androidx.lifecycle.viewModelScope
 import ee.taltech.sherpa_asr_tts.AsrListeningState
 import ee.taltech.sherpa_asr_tts.SharedAsr
 import ee.taltech.sherpa_asr_tts.SharedTts
+import ee.taltech.sherpa_asr_tts.VadState
 import ee.taltech.sherpa_asr_tts.data.models.ChatMessage
 import ee.taltech.sherpa_asr_tts.data.models.ChatSession
 import ee.taltech.sherpa_asr_tts.data.repository.ChatRepository
@@ -85,14 +86,8 @@ class ChatViewModel(
         // Initialize TTS
         sharedTts = SharedTts(context, externalScope)
         
-        // Enable wake word mode by default
-        asr.setWakeWordEnabled(true)
-        asr.manualUnmuteAsr()
-        
-        // Set up stop word callback
-        asr.setStopWordCallback {
-            stopTts()
-        }
+        // ASR starts in STOPPED state by default - user must explicitly activate
+        // No need to call manualUnmuteAsr() as ASR is already in STOPPED state
         
         // Load or create initial session
         viewModelScope.launch {
@@ -105,6 +100,34 @@ class ChatViewModel(
     
     fun getListeningState(): StateFlow<AsrListeningState> {
         return asr.listeningState
+    }
+    
+    /**
+     * Get VAD state flow for UI visualization
+     */
+    fun getVadState(): StateFlow<VadState> {
+        return asr.vadState
+    }
+    
+    /**
+     * Check if VAD is enabled
+     */
+    fun isVadEnabled(): Boolean {
+        return asr.isVadEnabled()
+    }
+    
+    /**
+     * Enable or disable VAD
+     */
+    fun setVadEnabled(enabled: Boolean) {
+        asr.setVadEnabled(enabled)
+    }
+    
+    /**
+     * Set VAD sensitivity preset
+     */
+    fun setVadPreset(preset: String) {
+        asr.setVadPreset(preset)
     }
     
     fun setWakeWordEnabled(enabled: Boolean) {
@@ -122,6 +145,21 @@ class ChatViewModel(
      */
     fun activateListening() {
         asr.activateListening()
+    }
+    
+    /**
+     * Stop listening and return to STOPPED state
+     * Can be triggered by tapping the microphone icon when already listening
+     */
+    fun stopListening() {
+        asr.stopListening()
+    }
+    
+    /**
+     * Check if ASR is currently stopped (not listening at all)
+     */
+    fun isAsrStopped(): Boolean {
+        return asr.isAsrStopped()
     }
     
     // ==================== Session Management ====================
@@ -282,23 +320,6 @@ class ChatViewModel(
         }
 
         sharedTts?.generateAndPlay(text, 0, 1f)
-    }
-    
-    /**
-     * Stop TTS playback immediately
-     * Can be called from UI button or triggered by stop word detection
-     */
-    fun stopTts() {
-        // Notify ASR that TTS was interrupted to reset stream and apply cooldown
-        asr.onTtsInterrupted()
-        sharedTts?.stopTts()
-    }
-    
-    /**
-     * Check if TTS is currently speaking
-     */
-    fun isTtsSpeaking(): Boolean {
-        return sharedTts?.isSpeaking() ?: false
     }
     
     // ==================== LLM Processing ====================
