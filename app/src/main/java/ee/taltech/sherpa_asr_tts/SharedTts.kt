@@ -31,17 +31,17 @@ class SharedTts(
 
     private lateinit var tts: OfflineTts
     private lateinit var track: AudioTrack
-    
+
     // TTS Logging - timestamp tracking for latency analysis
     private var loggingEnabled: Boolean = false
     private var currentSessionId: String = ""
     private var currentTestCaseId: String? = null
     private var ttsLogBuilder: TtsLogBuilder? = null
-    
+
     // TTS log entry flow for external consumers
     private val _ttsLogEntries = MutableSharedFlow<TtsLogEntry>(replay = 0)
     val ttsLogEntries = _ttsLogEntries.asSharedFlow()
-    
+
     // Timestamp tracking flags
     private var hasRecordedAudioStart: Boolean = false
     private var currentSpeakerId: Int = 0
@@ -134,7 +134,7 @@ class SharedTts(
                 hasRecordedAudioStart = true
                 Log.d(TAG, "TTS_LOG: tts_audio_start_ts recorded")
             }
-            
+
             track.write(samples, 0, samples.size, AudioTrack.WRITE_BLOCKING)
             return 1
         } else {
@@ -151,7 +151,7 @@ class SharedTts(
         stopped = false
         currentSpeakerId = speakerId
         currentSpeed = speed
-        
+
         // TTS Logging: Record request timestamp at exact moment
         if (loggingEnabled && ttsLogBuilder != null) {
             ttsLogBuilder!!.recordTtsRequest(text)
@@ -164,7 +164,7 @@ class SharedTts(
             hasRecordedAudioStart = false  // Reset for new playback
             Log.d(TAG, "TTS_LOG: tts_request_ts recorded for text: ${text.take(50)}...")
         }
-        
+
         Thread {
             val audio = tts.generateWithCallback(
                 text = text.trim(),
@@ -217,9 +217,9 @@ class SharedTts(
     fun clearTtsCompletionCallback() {
         ttsCompletionCallback = null
     }
-    
+
     // ==================== TTS Logging Methods ====================
-    
+
     /**
      * Enable TTS logging for latency analysis
      * @param sessionId Unique session identifier
@@ -233,7 +233,7 @@ class SharedTts(
         resetLoggingState()
         Log.i(TAG, "TTS logging enabled for session: $sessionId, testCase: $testCaseId")
     }
-    
+
     /**
      * Disable TTS logging
      */
@@ -243,12 +243,12 @@ class SharedTts(
         resetLoggingState()
         Log.i(TAG, "TTS logging disabled")
     }
-    
+
     /**
      * Check if logging is enabled
      */
     fun isLoggingEnabled(): Boolean = loggingEnabled
-    
+
     /**
      * Start a new logging session (resets the log builder)
      * Call this before each test case to get fresh timestamps
@@ -261,14 +261,14 @@ class SharedTts(
             Log.i(TAG, "New TTS logging session started for testCase: $testCaseId")
         }
     }
-    
+
     /**
      * Reset logging state flags for a new utterance
      */
     private fun resetLoggingState() {
         hasRecordedAudioStart = false
     }
-    
+
     /**
      * Manually finalize the log entry with an error status
      * Use this when TTS fails or is interrupted
@@ -287,7 +287,7 @@ class SharedTts(
             resetLoggingState()
         }
     }
-    
+
     /**
      * Stop TTS playback and mark as interrupted
      */
@@ -297,17 +297,17 @@ class SharedTts(
             finalizeLogWithError(TtsStatus.INTERRUPTED, "Playback stopped by user")
         }
     }
-    
+
     /**
      * Get the current session ID
      */
     fun getCurrentSessionId(): String = currentSessionId
-    
+
     /**
      * Get the current test case ID
      */
     fun getCurrentTestCaseId(): String? = currentTestCaseId
-    
+
     /**
      * Get the TTS sample rate
      */

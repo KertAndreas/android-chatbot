@@ -33,7 +33,7 @@ class MainActivity : ComponentActivity() {
     }
     
     private val hasAudioPermission = mutableStateOf(false)
-    
+
     private val requestPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { isGranted: Boolean ->
@@ -44,7 +44,7 @@ class MainActivity : ComponentActivity() {
             Log.e(TAG, "RECORD_AUDIO permission denied")
         }
     }
-    
+
     private val authViewModel by viewModels<AuthViewModel>(
         factoryProducer = {
             object : ViewModelProvider.Factory {
@@ -91,10 +91,10 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        
+
         // Check and request audio permission
         checkAndRequestAudioPermission()
-        
+
         setContent {
             SherpaasrttsTheme {
                 val currentUser by authViewModel.currentUser.collectAsState()
@@ -151,7 +151,7 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
-    
+
     private fun checkAndRequestAudioPermission() {
         when {
             ContextCompat.checkSelfPermission(

@@ -298,7 +298,7 @@ fun ListeningStateIndicator(
         ),
         label = "vadPulse"
     )
-    
+
     val backgroundColor by animateColorAsState(
         targetValue = when (listeningState) {
             AsrListeningState.STOPPED -> MaterialTheme.colorScheme.surface
@@ -331,7 +331,7 @@ fun ListeningStateIndicator(
         },
         label = "vadColor"
     )
-    
+
     Card(
         modifier = modifier
             .fillMaxWidth()
@@ -389,7 +389,7 @@ fun ListeningStateIndicator(
                     .clip(CircleShape)
                     .background(vadIndicatorColor, CircleShape)
             )
-            
+
             Spacer(modifier = Modifier.width(Dp(12f)))
             
             Column {

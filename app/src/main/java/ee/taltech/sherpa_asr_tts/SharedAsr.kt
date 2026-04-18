@@ -76,7 +76,7 @@ class SharedAsr(
     // Audio effects for better capture quality
     private var noiseSuppressor: NoiseSuppressor? = null
     private var automaticGainControl: AutomaticGainControl? = null
-    
+
     // Audio preprocessing settings
     private var enableSoftwareAgc: Boolean = true
     private var targetRmsLevel: Float = 0.15f  // Target RMS level for normalization
@@ -85,19 +85,19 @@ class SharedAsr(
     private var currentGain: Float = 1.0f
     private val maxGain: Float = 10.0f         // Maximum gain to apply
     private val minGain: Float = 0.5f          // Minimum gain
-    
+
     // Audio level monitoring
     private val _audioLevel = MutableStateFlow(0f)
     val audioLevel: StateFlow<Float> = _audioLevel.asStateFlow()
-    
+
     // Voice Activity Detection (using simple energy-based VAD)
     private var simpleVad: SimpleVad? = null
     private var vadEnabled: Boolean = enableVad
-    
+
     // VAD state flow for UI
     private val _vadState = MutableStateFlow(VadState.SILENCE)
     val vadState: StateFlow<VadState> = _vadState.asStateFlow()
-    
+
     // Wake word detection
     private var wakeWordEnabled: Boolean = true
     private val _listeningState = MutableStateFlow(AsrListeningState.STOPPED)
@@ -106,36 +106,36 @@ class SharedAsr(
     // Follow-up window timing
     private var followUpWindowStartTime: Long = 0
     private val followUpWindowDurationMs: Long = 5000 // 5 seconds
-    
+
     // Performance monitoring for slow hardware
     private val _processingLatency = MutableStateFlow(0L)
     val processingLatency: StateFlow<Long> = _processingLatency.asStateFlow()
     private var lastProcessingTime = AtomicLong(0)
     private var droppedFrames = AtomicLong(0)
-    
+
     // Audio buffer queue for handling slow processing
     private val audioQueue = ConcurrentLinkedQueue<FloatArray>()
     private val maxQueueSize = 10  // Max ~1 second of audio at 100ms chunks
     private val isProcessingBehind = AtomicBoolean(false)
-    
+
     // ASR Logging - timestamp tracking for latency analysis
     private var loggingEnabled: Boolean = false
     private var currentSessionId: String = ""
     private var currentTestCaseId: String? = null
     private var asrLogBuilder: AsrLogBuilder? = null
-    
+
     // ASR log entry flow for external consumers
     private val _asrLogEntries = MutableSharedFlow<AsrLogEntry>(replay = 0)
     val asrLogEntries = _asrLogEntries.asSharedFlow()
-    
+
     // Unique recognizer instance ID for diagnostic logging
     private val recognizerInstanceId: String = UUID.randomUUID().toString().take(8)
-    
+
     /**
      * Per-utterance session state to prevent duplicate log emissions.
      * Each spoken utterance has exactly one session with one lifecycle:
      * recording starts -> speech detected -> partial results -> speech ends -> final result
-     * 
+     *
      * IMPORTANT: This class stores ALL timestamps and data needed for the ASR log entry.
      * The final log entry is built DIRECTLY from this session object, not from any shared
      * mutable state like AsrLogBuilder. This ensures that when a final result is produced
@@ -172,7 +172,7 @@ class SharedAsr(
             "audioCaptureStart=$audioCaptureStartTs, speechDetected=$speechDetectedTs, " +
             "firstPartial=$firstPartialTs, speechEnd=$speechEndTs, finalResult=$finalResultTs, " +
             "transcript=${finalTranscript?.take(20)}, finalEmitted=$finalLogEmitted, active=$isActive)"
-        
+
         /**
          * Build an AsrLogEntry directly from this session's data.
          * This ensures the log entry is a direct serialization of this exact session,
@@ -197,12 +197,12 @@ class SharedAsr(
             )
         }
     }
-    
+
     // Current utterance session - null when no active utterance
     @Volatile
     private var currentUtteranceSession: UtteranceSession? = null
     private val utteranceSessionLock = Any()
-    
+
     /**
      * Create a new UtteranceSession with current session info captured at creation time.
      * This ensures all session identification and model info is immutably captured.
@@ -222,7 +222,7 @@ class SharedAsr(
         initModel()
         initVad()
     }
-    
+
     /**
      * Initialize Voice Activity Detection
      * Using ultra-sensitive settings for Temi robot environment with external mic
@@ -241,37 +241,37 @@ class SharedAsr(
             }
         }
     }
-    
+
     /**
      * Apply software automatic gain control to normalize audio levels
      * This helps when the mic input is too quiet or varies in volume
      */
     private fun applyAgc(samples: FloatArray): FloatArray {
         if (!enableSoftwareAgc) return samples
-        
+
         // Calculate current RMS level
         var sumSquares = 0.0
         for (sample in samples) {
             sumSquares += sample * sample
         }
         val rms = sqrt(sumSquares / samples.size).toFloat()
-        
+
         // Update audio level for monitoring
         _audioLevel.value = rms
-        
+
         // Skip AGC if signal is too quiet (likely noise)
         if (rms < 0.001f) return samples
-        
+
         // Calculate desired gain
         val desiredGain = targetRmsLevel / rms
-        
+
         // Smooth gain changes to avoid artifacts
         val alpha = if (desiredGain > currentGain) agcAttackTime else agcReleaseTime
         currentGain = currentGain + alpha * (desiredGain - currentGain)
-        
+
         // Clamp gain to reasonable range
         currentGain = max(minGain, min(maxGain, currentGain))
-        
+
         // Apply gain with soft clipping to prevent distortion
         return FloatArray(samples.size) { i ->
             val amplified = samples[i] * currentGain
@@ -283,7 +283,7 @@ class SharedAsr(
             }
         }
     }
-    
+
     /**
      * Apply a simple noise gate to reduce background noise
      * Samples below threshold are attenuated
@@ -298,7 +298,7 @@ class SharedAsr(
             }
         }
     }
-    
+
     /**
      * Preprocess audio samples for better ASR performance
      */
@@ -316,7 +316,7 @@ class SharedAsr(
             awaitClose { }
             return@callbackFlow
         }
-        
+
         val micOk = initMicrophone()
         if (!micOk) {
             Log.e(TAG, "Failed to initialize microphone")
@@ -325,7 +325,7 @@ class SharedAsr(
         }
         Log.i(TAG, "state: ${audioRecord?.state}")
         audioRecord!!.startRecording()
-        
+
         // ASR Logging: Record audio capture start timestamp at exact moment
         // Store this temporarily - it will be copied to the UtteranceSession when created
         var pendingAudioCaptureStartTs: Long? = null
@@ -342,12 +342,12 @@ class SharedAsr(
         val buffer = ShortArray(bufferSize)
 
         var prevText: String = ""
-        
+
         // Track VAD-based speech detection for smarter endpoint handling
         var vadSpeechStarted = false
         var vadSilenceFrames = 0
         val vadSilenceThreshold = 8 // ~1.6 seconds of silence at 200ms intervals
-        
+
         // Performance tracking
         var frameCount = 0L
         var totalProcessingTime = 0L
@@ -365,7 +365,7 @@ class SharedAsr(
                 }
                 continue
             }
-            
+
             if (isPaused) {
                 // Skip processing when paused to prevent feedback loops
                 // Only show PAUSED state if manually muted, not during TTS playback
@@ -384,7 +384,7 @@ class SharedAsr(
             }
 
             val frameStartTime = System.currentTimeMillis()
-            
+
             val ret = audioRecord?.read(buffer, 0, buffer.size)
             // Check if recording is active and we have data
             if (ret != null && ret > 0) {
@@ -397,17 +397,17 @@ class SharedAsr(
                 } else {
                     preprocessAudio(rawSamples)
                 }
-                
+
                 // Process through VAD if enabled
                 var shouldProcessAsr = true
                 var vadDetectedSpeech = false
-                
+
                 if (vadEnabled && simpleVad != null) {
                     // Use preprocessed samples for VAD too
                     val vadResult = simpleVad!!.processAudio(samples)
                     _vadState.value = vadResult.state
                     vadDetectedSpeech = vadResult.isSpeechDetected
-                    
+
                     when (vadResult.state) {
                         VadState.SILENCE -> {
                             // In wake word mode, we still need to process to detect wake word
@@ -486,7 +486,7 @@ class SharedAsr(
                         }
                     }
                 }
-                
+
                 // Skip ASR processing if VAD says no speech (and we're in wake word mode)
                 if (!shouldProcessAsr) {
                     // Track frame processing time even when skipping
@@ -495,22 +495,22 @@ class SharedAsr(
                     _processingLatency.value = frameTime
                     continue
                 }
-                
+
                 // Feed audio to ASR
                 stream.acceptWaveform(samples, sampleRate = sampleRateInHz)
-                
+
                 // Decode with timing - limit decode iterations on slow hardware
                 val decodeStartTime = System.currentTimeMillis()
                 var decodeIterations = 0
                 val maxDecodeIterations = 5  // Limit iterations to prevent blocking
-                
+
                 while (recognizer.isReady(stream) && decodeIterations < maxDecodeIterations) {
                     recognizer.decode(stream)
                     decodeIterations++
                 }
-                
+
                 val decodeTime = System.currentTimeMillis() - decodeStartTime
-                
+
                 // Track if we're falling behind (decode takes longer than audio chunk)
                 val expectedFrameTime = (interval * 1000).toLong()  // in ms
                 if (decodeTime > expectedFrameTime) {
@@ -523,7 +523,7 @@ class SharedAsr(
                     isProcessingBehind.set(false)
                     Log.d(TAG, "ASR decode time: ${decodeTime}ms for ${expectedFrameTime}ms of audio (on time)")
                 }
-                
+
                 val isEndpoint = recognizer.isEndpoint(stream)
                 var text = recognizer.getResult(stream).text.trim()
 
@@ -540,7 +540,7 @@ class SharedAsr(
                     }
                     text = recognizer.getResult(stream).text.trim()
                 }
-                
+
                 // Update performance metrics
                 frameCount++
                 totalProcessingTime += decodeTime
@@ -590,7 +590,7 @@ class SharedAsr(
                         Log.i(TAG, "VAD detected speech in follow-up window")
                         _listeningState.value = AsrListeningState.ACTIVELY_LISTENING
                     }
-                    
+
                     // User started speaking within the window
                     if (text.isNotBlank() && text != prevText) {
                         Log.e(TAG, "text (follow-up): $text")
@@ -620,7 +620,7 @@ class SharedAsr(
                             synchronized(utteranceSessionLock) {
                                 var session = currentUtteranceSession
                                 val now = System.currentTimeMillis()
-                                
+
                                 // If no session exists or previous session already emitted final log,
                                 // create a new session (ASR detected speech before VAD)
                                 if (session == null || session.finalLogEmitted || !session.isActive) {
@@ -635,7 +635,7 @@ class SharedAsr(
                                         "sessionId=${session.sessionId}, reason=ASR_FIRST_PARTIAL, " +
                                         "audioCaptureStartTs=${session.audioCaptureStartTs}, speechDetectedTs=$now")
                                 }
-                                
+
                                 // Now record first partial if not already recorded
                                 if (session.firstPartialTs == null) {
                                     session.firstPartialTs = now
@@ -653,15 +653,15 @@ class SharedAsr(
                     // End speech when either:
                     // 1. ASR endpoint is detected, OR
                     // 2. VAD detects speech end and we have accumulated text
-                    val vadBasedEndpoint = vadEnabled && 
-                        _vadState.value == VadState.SPEECH_END && 
+                    val vadBasedEndpoint = vadEnabled &&
+                        _vadState.value == VadState.SPEECH_END &&
                         prevText.isNotBlank()
-                    
+
                     if (isEndpoint || vadBasedEndpoint) {
-                        val endpointSource = if (isEndpoint && vadBasedEndpoint) "ASR+VAD" 
-                            else if (isEndpoint) "ASR_ENDPOINT" 
+                        val endpointSource = if (isEndpoint && vadBasedEndpoint) "ASR+VAD"
+                            else if (isEndpoint) "ASR_ENDPOINT"
                             else "VAD_SPEECH_END"
-                        
+
                         if (prevText.isNotBlank()) {
                             Log.e(TAG, "final: $text (source: $endpointSource)")
                             // ASR Logging: Record final result timestamp and emit log entry
@@ -675,18 +675,18 @@ class SharedAsr(
                                         // Mark as emitted FIRST to prevent any race conditions
                                         session.finalLogEmitted = true
                                         session.isActive = false
-                                        
+
                                         // Record final result data directly in the session
                                         session.finalResultTs = System.currentTimeMillis()
                                         session.finalTranscript = text
-                                        
+
                                         // Build log entry DIRECTLY from this session object
                                         val logEntry = session.buildLogEntry()
-                                        
+
                                         Log.i(TAG, "ASR_LOG: [recognizer=$recognizerInstanceId][thread=${Thread.currentThread().id}] " +
                                             "Final result for session: ${session.utteranceId}, sessionId=${session.sessionId}, source=$endpointSource")
                                         Log.i(TAG, "ASR_LOG: Session summary: ${session.toDebugString()}")
-                                        
+
                                         // VALIDATION: Verify the log entry matches the session
                                         // This ensures no fields were mixed from other sessions
                                         if (logEntry.sessionId != session.sessionId) {
@@ -706,7 +706,7 @@ class SharedAsr(
                                                 "finalResult=${session.finalResultTs}. Skipping log entry emission.")
                                         } else {
                                             Log.i(TAG, "ASR_LOG_ENTRY: ${logEntry.toJson()}")
-                                            
+
                                             // Emit the log entry via flow
                                             try {
                                                 _asrLogEntries.tryEmit(logEntry)
@@ -729,7 +729,7 @@ class SharedAsr(
                             trySend("final: $text")
                             // After sending final, the ViewModel will start follow-up window after TTS
                         }
-                        
+
                         // Reset recognizer and VAD AFTER logging to ensure we don't lose state
                         recognizer.reset(stream)
                         // Note: VAD reset is handled carefully - don't create new session here
@@ -800,7 +800,7 @@ class SharedAsr(
             Log.i(TAG, "Listening manually activated via tap")
         }
     }
-    
+
     /**
      * Stop listening and return to STOPPED state
      * This completely stops ASR processing until user explicitly activates it again
@@ -811,7 +811,7 @@ class SharedAsr(
         audioQueue.clear()
         Log.i(TAG, "ASR stopped - waiting for user to activate")
     }
-    
+
     /**
      * Check if ASR is currently stopped (not listening at all)
      */
@@ -875,21 +875,21 @@ class SharedAsr(
         }
         Log.i(TAG, "VAD enabled: $enabled")
     }
-    
+
     /**
      * Check if VAD is enabled
      */
     fun isVadEnabled(): Boolean {
         return vadEnabled && simpleVad != null
     }
-    
+
     /**
      * Get current VAD state
      */
     fun getVadState(): VadState {
         return _vadState.value
     }
-    
+
     /**
      * Set VAD sensitivity preset
      * @param preset One of "default", "sensitive", "ultra_sensitive", or "strict"
@@ -903,12 +903,12 @@ class SharedAsr(
         }
         Log.i(TAG, "VAD preset changed to: $preset")
     }
-    
+
     /**
      * Get current audio level (RMS) for debugging/monitoring
      */
     fun getAudioLevel(): Float = _audioLevel.value
-    
+
     /**
      * Enable or disable software AGC
      */
@@ -916,7 +916,7 @@ class SharedAsr(
         enableSoftwareAgc = enabled
         Log.i(TAG, "Software AGC enabled: $enabled")
     }
-    
+
     /**
      * Get performance statistics for debugging
      */
@@ -928,7 +928,7 @@ class SharedAsr(
             "audioLevel" to _audioLevel.value
         )
     }
-    
+
     /**
      * Reset performance counters
      */
@@ -936,7 +936,7 @@ class SharedAsr(
         droppedFrames.set(0)
         isProcessingBehind.set(false)
     }
-    
+
     /**
      * Set target RMS level for AGC
      * Higher values = louder normalized output
@@ -945,7 +945,7 @@ class SharedAsr(
         targetRmsLevel = level.coerceIn(0.05f, 0.5f)
         Log.i(TAG, "AGC target level set to: $targetRmsLevel")
     }
-    
+
     private fun containsWakeWord(text: String): Boolean {
         val lowerText = text.lowercase()
         return WAKE_WORDS.any { wakeWord ->
@@ -985,7 +985,7 @@ class SharedAsr(
             Log.e(TAG, "Cannot initialize microphone: RECORD_AUDIO permission not granted")
             return false
         }
-        
+
         val numBytes = AudioRecord.getMinBufferSize(sampleRateInHz, channelConfig, audioFormat)
         if (numBytes == AudioRecord.ERROR || numBytes == AudioRecord.ERROR_BAD_VALUE) {
             Log.e(TAG, "Failed to get minimum buffer size: $numBytes")
@@ -995,7 +995,7 @@ class SharedAsr(
         // Use a larger buffer (4x minimum) to prevent audio dropouts on slower hardware
         // This is especially important for Temi robot with limited processing power
         val bufferSize = numBytes * 4
-        
+
         audioRecord = AudioRecord(
             audioSource,
             sampleRateInHz,
@@ -1003,28 +1003,28 @@ class SharedAsr(
             audioFormat,
             bufferSize
         )
-        
+
         if (audioRecord?.state != AudioRecord.STATE_INITIALIZED) {
             Log.e(TAG, "AudioRecord failed to initialize, state: ${audioRecord?.state}")
             audioRecord?.release()
             audioRecord = null
             return false
         }
-        
+
         // Try to enable hardware audio effects for better quality
         initAudioEffects()
-        
+
         Log.i(TAG, "Microphone initialized with buffer size: $bufferSize bytes")
         return true
     }
-    
+
     /**
      * Initialize hardware audio effects (noise suppression and AGC)
      * These are optional and may not be available on all devices
      */
     private fun initAudioEffects() {
         val audioSessionId = audioRecord?.audioSessionId ?: return
-        
+
         // Try to enable hardware noise suppression
         if (NoiseSuppressor.isAvailable()) {
             try {
@@ -1038,7 +1038,7 @@ class SharedAsr(
         } else {
             Log.i(TAG, "Hardware NoiseSuppressor not available")
         }
-        
+
         // Try to enable hardware automatic gain control
         if (AutomaticGainControl.isAvailable()) {
             try {
@@ -1055,7 +1055,7 @@ class SharedAsr(
             Log.i(TAG, "Hardware AutomaticGainControl not available, using software AGC")
         }
     }
-    
+
     /**
      * Release audio effects when done
      */
@@ -1065,9 +1065,9 @@ class SharedAsr(
         automaticGainControl?.release()
         automaticGainControl = null
     }
-    
+
     // ==================== ASR Logging Methods ====================
-    
+
     /**
      * Enable ASR logging for latency analysis
      * @param sessionId Unique session identifier
@@ -1086,7 +1086,7 @@ class SharedAsr(
         resetLoggingState()
         Log.i(TAG, "ASR_LOG: [recognizer=$recognizerInstanceId] Logging enabled for session: $sessionId, testCase: $testCaseId")
     }
-    
+
     /**
      * Disable ASR logging
      */
@@ -1096,12 +1096,12 @@ class SharedAsr(
         resetLoggingState()
         Log.i(TAG, "ASR logging disabled")
     }
-    
+
     /**
      * Check if logging is enabled
      */
     fun isLoggingEnabled(): Boolean = loggingEnabled
-    
+
     /**
      * Start a new logging session (resets the log builder)
      * Call this before each test case to get fresh timestamps.
@@ -1112,7 +1112,7 @@ class SharedAsr(
         if (loggingEnabled) {
             // First, clear any existing utterance session
             resetLoggingState()
-            
+
             currentTestCaseId = testCaseId
             asrLogBuilder = AsrLogBuilder(currentSessionId, testCaseId)
             asrLogBuilder!!.setModelInfo(
@@ -1123,7 +1123,7 @@ class SharedAsr(
             Log.i(TAG, "ASR_LOG: [recognizer=$recognizerInstanceId] New logging session started for testCase: $testCaseId")
         }
     }
-    
+
     /**
      * Reset logging state flags for a new utterance.
      * This clears the current utterance session to prepare for a new one.
@@ -1139,7 +1139,7 @@ class SharedAsr(
             currentUtteranceSession = null
         }
     }
-    
+
     /**
      * Manually record audio capture start (for external control)
      * Use this when you want to control exactly when the timestamp is recorded.
@@ -1160,7 +1160,7 @@ class SharedAsr(
             }
         }
     }
-    
+
     /**
      * Manually finalize the log entry with an error status
      * Use this when ASR fails or times out.
@@ -1174,15 +1174,15 @@ class SharedAsr(
                 if (session != null && !session.finalLogEmitted) {
                     session.finalLogEmitted = true
                     session.isActive = false
-                    
+
                     // Record error status directly in the session
                     session.asrStatus = status
                     session.errorMessage = errorMessage
                     session.finalResultTs = System.currentTimeMillis()
-                    
+
                     // Build log entry DIRECTLY from this session object
                     val logEntry = session.buildLogEntry()
-                    
+
                     Log.i(TAG, "ASR_LOG: [recognizer=$recognizerInstanceId] Finalizing session ${session.utteranceId} " +
                         "with error status: $status, sessionId=${session.sessionId}")
                     Log.i(TAG, "ASR_LOG: Session summary: ${session.toDebugString()}")
@@ -1201,7 +1201,7 @@ class SharedAsr(
             resetLoggingState()
         }
     }
-    
+
     /**
      * Get the current utterance session ID for diagnostic purposes
      */
@@ -1210,7 +1210,7 @@ class SharedAsr(
             return currentUtteranceSession?.utteranceId
         }
     }
-    
+
     /**
      * Get diagnostic info about the current ASR state
      */
@@ -1229,12 +1229,12 @@ class SharedAsr(
             )
         }
     }
-    
+
     /**
      * Get the current session ID
      */
     fun getCurrentSessionId(): String = currentSessionId
-    
+
     /**
      * Get the current test case ID
      */
