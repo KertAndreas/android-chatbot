@@ -86,9 +86,8 @@ class ChatViewModel(
         // Initialize TTS
         sharedTts = SharedTts(context, externalScope)
         
-        // Enable wake word mode by default
-        asr.setWakeWordEnabled(true)
-        asr.manualUnmuteAsr()
+        // ASR starts in STOPPED state by default - user must explicitly activate
+        // No need to call manualUnmuteAsr() as ASR is already in STOPPED state
         
         // Load or create initial session
         viewModelScope.launch {
@@ -146,6 +145,21 @@ class ChatViewModel(
      */
     fun activateListening() {
         asr.activateListening()
+    }
+    
+    /**
+     * Stop listening and return to STOPPED state
+     * Can be triggered by tapping the microphone icon when already listening
+     */
+    fun stopListening() {
+        asr.stopListening()
+    }
+    
+    /**
+     * Check if ASR is currently stopped (not listening at all)
+     */
+    fun isAsrStopped(): Boolean {
+        return asr.isAsrStopped()
     }
     
     // ==================== Session Management ====================

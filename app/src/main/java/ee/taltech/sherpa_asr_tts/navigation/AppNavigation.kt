@@ -20,6 +20,7 @@ object Routes {
     const val CHAT = "chat"
     const val HISTORY = "history"
     const val MEMORY = "memory"
+    const val ASR_TTS_TEST = "asr_tts_test"
 }
 
 /**
@@ -28,9 +29,10 @@ object Routes {
 @Composable
 fun AppNavigation(
     authViewModel: AuthViewModel,
-    chatContent: @Composable (onNavigateToHistory: () -> Unit, onNavigateToMemory: () -> Unit, onLogout: () -> Unit) -> Unit,
+    chatContent: @Composable (onNavigateToHistory: () -> Unit, onNavigateToMemory: () -> Unit, onNavigateToAsrTtsTest: () -> Unit, onLogout: () -> Unit) -> Unit,
     historyContent: @Composable (onNavigateToChat: () -> Unit, onSelectSession: (String) -> Unit) -> Unit = { _, _ -> },
     memoryContent: @Composable (onNavigateBack: () -> Unit) -> Unit = { _ -> },
+    asrTtsTestContent: @Composable (onNavigateBack: () -> Unit) -> Unit = { _ -> },
     navController: NavHostController = rememberNavController()
 ) {
     val isLoggedIn by authViewModel.isLoggedIn.collectAsState()
@@ -74,6 +76,7 @@ fun AppNavigation(
             chatContent(
                 { navController.navigate(Routes.HISTORY) },
                 { navController.navigate(Routes.MEMORY) },
+                { navController.navigate(Routes.ASR_TTS_TEST) },
                 {
                     authViewModel.logout()
                     navController.navigate(Routes.LOGIN) {
@@ -95,6 +98,12 @@ fun AppNavigation(
         
         composable(Routes.MEMORY) {
             memoryContent(
+                { navController.popBackStack() }
+            )
+        }
+        
+        composable(Routes.ASR_TTS_TEST) {
+            asrTtsTestContent(
                 { navController.popBackStack() }
             )
         }

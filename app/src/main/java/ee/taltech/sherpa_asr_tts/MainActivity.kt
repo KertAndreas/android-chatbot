@@ -21,6 +21,8 @@ import ee.taltech.sherpa_asr_tts.ui.chat.ChatScreen
 import ee.taltech.sherpa_asr_tts.ui.chat.ChatViewModel
 import ee.taltech.sherpa_asr_tts.ui.history.ChatHistoryScreen
 import ee.taltech.sherpa_asr_tts.ui.memory.MemoryScreen
+import ee.taltech.sherpa_asr_tts.ui.testing.AsrTtsTestScreen
+import ee.taltech.sherpa_asr_tts.ui.testing.AsrTtsTestViewModel
 import ee.taltech.sherpa_asr_tts.ui.theme.SherpaasrttsTheme
 import kotlinx.coroutines.GlobalScope
 
@@ -31,7 +33,7 @@ class MainActivity : ComponentActivity() {
     }
     
     private val hasAudioPermission = mutableStateOf(false)
-    
+
     private val requestPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { isGranted: Boolean ->
@@ -42,7 +44,7 @@ class MainActivity : ComponentActivity() {
             Log.e(TAG, "RECORD_AUDIO permission denied")
         }
     }
-    
+
     private val authViewModel by viewModels<AuthViewModel>(
         factoryProducer = {
             object : ViewModelProvider.Factory {
@@ -89,17 +91,17 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        
+
         // Check and request audio permission
         checkAndRequestAudioPermission()
-        
+
         setContent {
             SherpaasrttsTheme {
                 val currentUser by authViewModel.currentUser.collectAsState()
                 
                 AppNavigation(
                     authViewModel = authViewModel,
-                    chatContent = { onNavigateToHistory, onNavigateToMemory, onLogout ->
+                    chatContent = { onNavigateToHistory, onNavigateToMemory, onNavigateToAsrTtsTest, onLogout ->
                         val user = currentUser
                         if (user != null) {
                             val chatVm = getOrCreateChatViewModel(user.id)
@@ -108,6 +110,7 @@ class MainActivity : ComponentActivity() {
                                 currentUser = user,
                                 onNavigateToHistory = onNavigateToHistory,
                                 onNavigateToMemory = onNavigateToMemory,
+                                onNavigateToAsrTtsTest = onNavigateToAsrTtsTest,
                                 onLogout = {
                                     clearChatViewModel()
                                     onLogout()
@@ -133,12 +136,22 @@ class MainActivity : ComponentActivity() {
                         MemoryScreen(
                             onNavigateBack = onNavigateBack
                         )
+                    },
+                    asrTtsTestContent = { onNavigateBack ->
+                        AsrTtsTestScreen(
+                            viewModel = AsrTtsTestViewModel(
+                                context = applicationContext,
+                                externalScope = GlobalScope,
+                                hasAudioPermission = hasAudioPermission.value
+                            ),
+                            onNavigateBack = onNavigateBack
+                        )
                     }
                 )
             }
         }
     }
-    
+
     private fun checkAndRequestAudioPermission() {
         when {
             ContextCompat.checkSelfPermission(
